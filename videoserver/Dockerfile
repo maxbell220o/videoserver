@@ -1,4 +1,4 @@
-FROM rclone/rclone:1.72.1 AS rclone
+FROM rclone/rclone:1.73.5 AS rclone
 
 FROM python:3.12-slim-bookworm
 

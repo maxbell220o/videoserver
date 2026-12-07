@@ -31,6 +31,19 @@ Updates suchen und die neue Version installieren. Bei einer veröffentlichten
 Ein öffentliches Repository macht den Quellcode für alle sichtbar; keine
 Passwörter oder privaten Zugangsdaten dort eintragen.
 
+### Build-Fehler bei der Installation
+
+Falls Home Assistant meldet, dass das App-Image nicht gebaut werden konnte:
+
+1. Die aktuelle Version aus GitHub holen bzw. die Änderung committen und
+   pushen.
+2. Im Home-Assistant-App-Store über **⋮ > Nach Updates suchen** die
+   Repository-Information aktualisieren.
+3. Die Installation erneut starten.
+
+Das Dockerfile verwendet die veröffentlichte Rclone-Version `1.73.5`; die
+frühere Image-Angabe `1.72.1` gab es im Docker Hub nicht.
+
 ## iCloud Drive
 
 Beim ersten Öffnen im Add-on die Apple-ID und das Apple-Passwort eingeben und

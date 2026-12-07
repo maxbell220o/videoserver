@@ -1,0 +1,20 @@
+name: "Video Server"
+slug: "videoserver"
+description: "Videos per URL herunterladen, ansehen und als MP4 speichern."
+version: "0.2.0"
+arch:
+  - amd64
+  - aarch64
+  - armv7
+startup: application
+boot: auto
+init: false
+ingress: true
+ingress_port: 5000
+ingress_entry: /
+panel_icon: mdi:video
+panel_title: "Video Server"
+map:
+  - media:rw
+options: {}
+schema: {}

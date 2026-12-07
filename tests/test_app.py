@@ -56,6 +56,44 @@ class VideoServerTests(unittest.TestCase):
         self.assertEqual(response.get_json()["download"]["status"], "queued")
         app.DOWNLOAD_EXECUTOR.submit.assert_called_once()
 
+    def test_rejects_download_when_local_storage_is_full(self):
+        with patch("app.local_media_size_bytes", return_value=app.MAX_LOCAL_STORAGE_BYTES):
+            response = self.client.post("/api/download", json={"url": "https://example.com/video"})
+
+        self.assertEqual(response.status_code, 507)
+        self.assertIn("5 GB", response.get_json()["error"])
+        app.DOWNLOAD_EXECUTOR.submit.assert_not_called()
+
+    def test_worker_stops_download_when_it_exceeds_remaining_local_storage(self):
+        record = {"id": "test-download", "status": "queued"}
+        app.write_downloads([record])
+
+        class FakeDownloader:
+            def __init__(self, options):
+                self.options = options
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def extract_info(self, _url, download):
+                assert download is True
+                self.options["progress_hooks"][0]({
+                    "status": "downloading",
+                    "downloaded_bytes": 11,
+                })
+
+        with patch("app.local_media_size_bytes", return_value=app.MAX_LOCAL_STORAGE_BYTES - 10):
+            with patch("app.yt_dlp.YoutubeDL", side_effect=FakeDownloader):
+                with patch("app.upload_to_icloud") as upload:
+                    app.download_video("test-download", "https://example.com/video")
+
+        self.assertEqual(app.read_downloads()[0]["status"], "error")
+        self.assertIn("noch verfügbaren lokalen Speicher", app.read_downloads()[0]["message"])
+        upload.assert_not_called()
+
     def test_worker_saves_successful_download_as_mediathek_item(self):
         record = {
             "id": "test-download",

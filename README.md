@@ -41,7 +41,7 @@ Falls Home Assistant meldet, dass das App-Image nicht gebaut werden konnte:
    Repository-Information aktualisieren.
 3. Die Installation erneut starten.
 
-Das Dockerfile verwendet die veröffentlichte Rclone-Version `1.73.5`; die
+Das Dockerfile verwendet die veröffentlichte Rclone-Version `1.76.0`; die
 frühere Image-Angabe `1.72.1` gab es im Docker Hub nicht.
 
 ## iCloud Drive
@@ -49,11 +49,16 @@ frühere Image-Angabe `1.72.1` gab es im Docker Hub nicht.
 Beim ersten Öffnen im Add-on die Apple-ID und das Apple-Passwort eingeben und
 den Bestätigungscode von Apple bestätigen. Neue MP4s werden im Ordner
 `Video Server` in iCloud Drive gespeichert. Für die Wiedergabe bleibt eine
-lokale Kopie unter `/media/mediaserver`.
+lokale Kopie unter `/media/mediaserver`. Auf dem Raspberry Pi ist der gesamte
+lokale Videospeicher auf 5 GB begrenzt; wenn er voll ist, muss dort erst ein
+Video gelöscht werden. Das Add-on setzt keine zusätzliche Grenze für iCloud
+Drive. Der verfügbare Cloud-Speicher richtet sich nach dem Apple-Abo.
 
 Die iCloud-Anmeldung läuft direkt auf Home Assistant. Rclones iCloud-Backend
 ist experimentell; möglicherweise wird nach etwa 30 Tagen eine erneute
-Zwei-Faktor-Anmeldung benötigt. Details stehen in
+Zwei-Faktor-Anmeldung benötigt. Die Meldung „Invalid Session Token“ trat in
+älteren Rclone-Versionen wegen Apples Änderung des Anmeldeverfahrens auf; das
+Add-on verwendet jetzt die Version mit dem Upstream-Fix. Details stehen in
 [`videoserver/README.md`](./videoserver/README.md).
 
 ## Repository-Struktur

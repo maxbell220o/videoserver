@@ -110,6 +110,8 @@ async function refresh() {
     if (!response.ok) throw new Error(data.error || 'Status konnte nicht geladen werden.');
     renderDownloads(data.downloads || []);
     renderMedia(data.media || []);
+    document.getElementById('local-storage-status').textContent =
+      `Lokaler Videospeicher auf dem Pi: ${formatBytes(data.local_storage_used)} von ${formatBytes(data.local_storage_limit)} belegt.`;
     renderIcloud(data.icloud_configured, data.icloud_auth_pending);
   } catch (error) {
     formMessage.textContent = `Verbindung fehlgeschlagen: ${error.message}`;

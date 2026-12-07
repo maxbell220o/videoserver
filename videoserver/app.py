@@ -26,6 +26,7 @@ DOWNLOADS_FILE = DATA_DIR / "downloads.json"
 RCLONE_CONFIG_FILE = DATA_DIR / "rclone.conf"
 RCLONE_BINARY = os.environ.get("RCLONE_BINARY", "rclone")
 RCLONE_RC_ADDRESS = "http://127.0.0.1:5579/"
+MAX_LOCAL_STORAGE_BYTES = 5_000_000_000
 VIDEO_EXTENSIONS = {".mp4"}
 DOWNLOADS_LOCK = threading.RLock()
 DOWNLOAD_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="video-download")
@@ -67,6 +68,14 @@ def write_downloads(items):
             encoding="utf-8",
         )
         temporary.replace(DOWNLOADS_FILE)
+
+
+def local_media_size_bytes():
+    return sum(
+        path.stat().st_size
+        for path in MEDIA_DIR.iterdir()
+        if path.is_file() and path.suffix.lower() in VIDEO_EXTENSIONS
+    )
 
 
 def update_download(download_id, changes):
@@ -309,11 +318,34 @@ def validate_video_url(value):
 
 def download_video(download_id, url):
     update_download(download_id, {"status": "downloading", "message": "Download wird vorbereitet."})
+    used_bytes = local_media_size_bytes()
+    available_bytes = MAX_LOCAL_STORAGE_BYTES - used_bytes
+    if available_bytes <= 0:
+        message = (
+            "Der lokale Videospeicher auf dem Raspberry Pi ist voll (5 GB). "
+            "Lösche dort ein Video, bevor du ein weiteres herunterlädst."
+        )
+        update_download(download_id, {
+            "status": "error",
+            "icloud_synced": False,
+            "message": message,
+        })
+        return
+    existing_media_paths = {
+        path.resolve()
+        for path in MEDIA_DIR.iterdir()
+        if path.is_file() and path.suffix.lower() in VIDEO_EXTENSIONS
+    }
 
     def report_progress(info):
         if info.get("status") == "downloading":
             total = info.get("total_bytes") or info.get("total_bytes_estimate") or 0
             downloaded = info.get("downloaded_bytes") or 0
+            if downloaded > available_bytes:
+                raise yt_dlp.utils.DownloadError(
+                    "Das Video passt nicht in den noch verfügbaren lokalen Speicher "
+                    "auf dem Raspberry Pi (insgesamt maximal 5 GB)."
+                )
             progress = round(min(100, downloaded * 100 / total), 1) if total else 0
             update_download(download_id, {
                 "progress": progress,
@@ -333,6 +365,8 @@ def download_video(download_id, url):
         "noplaylist": True,
         "windowsfilenames": True,
         "restrictfilenames": True,
+        "max_filesize": available_bytes,
+        "overwrites": False,
         "outtmpl": str(MEDIA_DIR / "%(title).180B [%(id)s].%(ext)s"),
         "progress_hooks": [report_progress],
         "quiet": True,
@@ -351,6 +385,18 @@ def download_video(download_id, url):
                     filepath = str(Path(filepath).with_suffix(".mp4"))
         if not Path(filepath).is_file():
             raise FileNotFoundError("Die fertige MP4-Datei wurde nicht gefunden.")
+        if local_media_size_bytes() > MAX_LOCAL_STORAGE_BYTES:
+            app.logger.error("Der lokale Videospeicher hat die Grenze von 5 GB überschritten.")
+            output_path = Path(filepath)
+            if output_path.resolve() not in existing_media_paths:
+                try:
+                    output_path.unlink()
+                except OSError:
+                    app.logger.exception("Die zu große lokale Videodatei konnte nicht entfernt werden.")
+            raise RuntimeError(
+                "Das fertige Video überschreitet die lokale Speichergrenze von 5 GB "
+                "auf dem Raspberry Pi."
+            )
         update_download(download_id, {
             "status": "uploading",
             "progress": 100,
@@ -413,6 +459,8 @@ def api_status():
     return jsonify({
         "downloads": read_downloads(),
         "media": list_media(),
+        "local_storage_used": local_media_size_bytes(),
+        "local_storage_limit": MAX_LOCAL_STORAGE_BYTES,
         "icloud_configured": icloud_is_configured(),
         "icloud_auth_pending": PENDING_ICLOUD_AUTH is not None,
     })
@@ -424,6 +472,12 @@ def api_download():
     url = validate_video_url(payload.get("url") if isinstance(payload, dict) else None)
     if not url:
         return jsonify({"ok": False, "error": "Bitte eine gültige Video-URL mit http:// oder https:// eingeben."}), 400
+    if local_media_size_bytes() >= MAX_LOCAL_STORAGE_BYTES:
+        return jsonify({
+            "ok": False,
+            "error": "Der lokale Videospeicher auf dem Raspberry Pi ist voll (5 GB). "
+            "Lösche dort ein Video, bevor du ein weiteres herunterlädst.",
+        }), 507
 
     item = {
         "id": uuid.uuid4().hex,

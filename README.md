@@ -31,6 +31,10 @@ Updates suchen und die neue Version installieren. Bei einer veröffentlichten
 Ein öffentliches Repository macht den Quellcode für alle sichtbar; keine
 Passwörter oder privaten Zugangsdaten dort eintragen.
 
+Bei einem normalen Add-on-Update bleiben die Videos in `/media/mediaserver`
+und die Add-on-Daten in `/data` erhalten. Das Add-on darf dafür nicht
+deinstalliert oder seine Daten zurückgesetzt werden.
+
 ### Build-Fehler bei der Installation
 
 Falls Home Assistant meldet, dass das App-Image nicht gebaut werden konnte:

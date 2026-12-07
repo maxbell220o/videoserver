@@ -349,6 +349,10 @@ def download_video(download_id, url):
             progress = round(min(100, downloaded * 100 / total), 1) if total else 0
             update_download(download_id, {
                 "progress": progress,
+                "downloaded_bytes": downloaded,
+                "total_bytes": total,
+                "speed_bytes_per_second": info.get("speed") or 0,
+                "eta_seconds": info.get("eta"),
                 "title": (info.get("info_dict") or {}).get("title") or info.get("filename", ""),
                 "message": "Video wird heruntergeladen.",
             })

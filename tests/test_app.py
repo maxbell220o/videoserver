@@ -82,16 +82,30 @@ class VideoServerTests(unittest.TestCase):
                 assert download is True
                 self.options["progress_hooks"][0]({
                     "status": "downloading",
+                    "total_bytes": 100,
+                    "downloaded_bytes": 5,
+                    "speed": 2.5,
+                    "eta": 38,
+                })
+                self.options["progress_hooks"][0]({
+                    "status": "downloading",
+                    "total_bytes": 100,
                     "downloaded_bytes": 11,
+                    "speed": 2.5,
+                    "eta": 35,
                 })
 
         with patch("app.local_media_size_bytes", return_value=app.MAX_LOCAL_STORAGE_BYTES - 10):
-            with patch("app.yt_dlp.YoutubeDL", side_effect=FakeDownloader):
+            with patch("app.yt_dlp.YoutubeDL", side_effect=lambda options: FakeDownloader(options)):
                 with patch("app.upload_to_icloud") as upload:
                     app.download_video("test-download", "https://example.com/video")
 
-        self.assertEqual(app.read_downloads()[0]["status"], "error")
-        self.assertIn("noch verfügbaren lokalen Speicher", app.read_downloads()[0]["message"])
+        saved = app.read_downloads()[0]
+        self.assertEqual(saved["status"], "error")
+        self.assertIn("noch verfügbaren lokalen Speicher", saved["message"])
+        self.assertEqual(saved["progress"], 5.0)
+        self.assertEqual(saved["speed_bytes_per_second"], 2.5)
+        self.assertEqual(saved["eta_seconds"], 38)
         upload.assert_not_called()
 
     def test_worker_saves_successful_download_as_mediathek_item(self):

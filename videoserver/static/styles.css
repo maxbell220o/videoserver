@@ -59,6 +59,7 @@ button:disabled { opacity: .6; cursor: wait; }
 .status-done { color: var(--accent); }
 .status-error { color: var(--danger); }
 .progress { width: 100%; height: 8px; margin-top: 13px; accent-color: var(--accent); }
+.download-progress-details { margin: 7px 0 0; color: var(--muted); font-size: .85rem; }
 .download-message { margin: 10px 0 0; font-size: .88rem; overflow-wrap: anywhere; }
 .media-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 310px), 1fr)); gap: 16px; }
 .media-card { overflow: hidden; padding: 12px; }

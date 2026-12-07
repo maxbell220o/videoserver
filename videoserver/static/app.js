@@ -41,8 +41,25 @@ function renderDownloads(items) {
     if (item.status === 'downloading' || item.status === 'queued') {
       const progress = makeElement('progress', 'progress');
       progress.max = 100;
-      progress.value = Number(item.progress) || 0;
+      if (item.status === 'downloading' && Number(item.total_bytes) > 0) {
+        progress.value = Number(item.progress) || 0;
+      } else {
+        progress.removeAttribute('value');
+      }
       card.append(progress);
+      if (item.status === 'downloading') {
+        const percentage = Number(item.total_bytes) > 0
+          ? `${(Number(item.progress) || 0).toFixed(1)}%`
+          : 'wird berechnet';
+        const speed = Number(item.speed_bytes_per_second) > 0
+          ? `${formatBytes(Number(item.speed_bytes_per_second))}/s`
+          : 'wird berechnet';
+        card.append(makeElement(
+          'p',
+          'download-progress-details',
+          `${percentage} · ${speed} · Restzeit ${formatDuration(item.eta_seconds)}`,
+        ));
+      }
     }
     card.append(makeElement('p', 'download-message', item.message || ''));
     if (item.status === 'error' && item.file && !item.icloud_synced) {
@@ -94,6 +111,20 @@ function formatBytes(bytes) {
     unitIndex += 1;
   }
   return `${value.toFixed(unitIndex ? 1 : 0)} ${units[unitIndex]}`;
+}
+
+function formatDuration(seconds) {
+  if (seconds === null || seconds === undefined || seconds === ''
+    || !Number.isFinite(Number(seconds)) || Number(seconds) < 0) {
+    return 'wird berechnet';
+  }
+  const remaining = Math.ceil(Number(seconds));
+  const hours = Math.floor(remaining / 3600);
+  const minutes = Math.floor((remaining % 3600) / 60);
+  const restSeconds = remaining % 60;
+  if (hours) return `${hours} Std. ${minutes} Min.`;
+  if (minutes) return `${minutes} Min. ${restSeconds} Sek.`;
+  return `${restSeconds} Sek.`;
 }
 
 function formatDate(value) {

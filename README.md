@@ -83,6 +83,12 @@ oder einer Zugangsbeschränkung passieren. Verwende die Seite einer einzelnen,
 ist. Der Video Server kann keine Inhalte herunterladen, die die Quelle nicht
 bereitstellt.
 
+Für die Diagnose protokolliert das Add-on yt-dlp-Debugmeldungen, Warnungen,
+Fehler und den Downloadfortschritt im Home-Assistant-App-Protokoll. URL-
+Parameter sowie erkannte Authentifizierungs- und Sitzungstoken werden vor dem
+Protokollieren geschwärzt. Das Protokoll kann weiterhin Video-URLs und Titel
+enthalten; vor dem Teilen bitte persönliche Informationen entfernen.
+
 ## Repository-Struktur
 
 ```text

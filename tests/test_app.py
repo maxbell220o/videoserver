@@ -52,6 +52,33 @@ class VideoServerTests(unittest.TestCase):
         self.assertEqual(malformed.status_code, 400)
         self.assertEqual(non_object.status_code, 400)
 
+    def test_redacts_sensitive_values_from_diagnostic_logs(self):
+        message = (
+            "URL https://cdn.example/video.m3u8?token=secret&session=private\n"
+            "Authorization: Bearer private-token\n"
+            "access_token=secret-token\n"
+            "password=secret-password"
+        )
+
+        redacted = app.redact_log_text(message)
+
+        self.assertNotIn("secret", redacted)
+        self.assertNotIn("private", redacted)
+        self.assertIn("cdn.example/video.m3u8?[redacted]", redacted)
+        self.assertIn("Authorization: [redacted]", redacted)
+
+    def test_yt_dlp_logger_writes_sanitized_debug_and_warning_entries(self):
+        logger = app.YtDlpLogger("download-id")
+        with patch.object(app.app.logger, "info") as info_log:
+            with patch.object(app.app.logger, "warning") as warning_log:
+                logger.debug("URL https://cdn.example/stream?token=secret")
+                logger.warning("HTTP 403 on https://cdn.example/stream?sig=private")
+
+        self.assertEqual(info_log.call_args.args[0], "yt-dlp[%s] %s")
+        self.assertEqual(info_log.call_args.args[1], "download-id")
+        self.assertNotIn("secret", str(info_log.call_args))
+        self.assertNotIn("private", str(warning_log.call_args))
+
     def test_accepts_http_video_url_and_queues_it(self):
         response = self.client.post("/api/download", json={"url": "https://example.com/video"})
 

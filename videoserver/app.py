@@ -9,6 +9,7 @@ import socket
 import subprocess
 import threading
 import time
+import traceback
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
@@ -16,7 +17,7 @@ from functools import wraps
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit, urlunsplit
 
 import yt_dlp
 from flask import Flask, jsonify, redirect, render_template, request, send_from_directory, session
@@ -62,6 +63,55 @@ app.config.update(
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE="Lax",
 )
+
+LOG_URL_PATTERN = re.compile(r"https?://[^\s\"'<>]+")
+SENSITIVE_HEADER_PATTERN = re.compile(
+    r"(?i)(\b(?:authorization|cookie|set-cookie|api-auth|x-api-key|x-auth-token)\s*:\s*).+"
+)
+SENSITIVE_VALUE_PATTERN = re.compile(
+    r"(?i)\b(password|passwd|(?:access|refresh)[_-]?token|token|secret|"
+    r"session(?:[_-]?(?:token|id))?|api[-_]?key|client[_-]?secret)\b"
+    r"(\s*[:=]\s*)(\"[^\"]*\"|'[^']*'|[^\s,;]+)"
+)
+
+
+def redact_log_text(value):
+    text = str(value)
+
+    def redact_url(match):
+        raw_url = match.group(0)
+        trailing = ""
+        while raw_url and raw_url[-1] in ".,);]":
+            trailing = raw_url[-1] + trailing
+            raw_url = raw_url[:-1]
+        try:
+            parsed = urlsplit(raw_url)
+            host = parsed.hostname or ""
+            if parsed.port:
+                host = f"{host}:{parsed.port}"
+            query = "[redacted]" if parsed.query else ""
+            safe_url = urlunsplit((parsed.scheme, host, parsed.path, query, ""))
+        except ValueError:
+            safe_url = "[URL redacted]"
+        return safe_url + trailing
+
+    text = LOG_URL_PATTERN.sub(redact_url, text)
+    text = SENSITIVE_HEADER_PATTERN.sub(r"\1[redacted]", text)
+    return SENSITIVE_VALUE_PATTERN.sub(r"\1\2[redacted]", text)
+
+
+class YtDlpLogger:
+    def __init__(self, download_id):
+        self.download_id = download_id
+
+    def debug(self, message):
+        app.logger.info("yt-dlp[%s] %s", self.download_id, redact_log_text(message))
+
+    def warning(self, message):
+        app.logger.warning("yt-dlp[%s] %s", self.download_id, redact_log_text(message))
+
+    def error(self, message):
+        app.logger.error("yt-dlp[%s] %s", self.download_id, redact_log_text(message))
 
 
 def ingress_base_path():
@@ -140,9 +190,17 @@ def update_download(download_id, changes):
         item = next((entry for entry in items if entry.get("id") == download_id), None)
         if item is None:
             return
+        previous_status = item.get("status")
         item.update(changes)
         item["updated_at"] = now()
         write_downloads(items)
+        if item.get("status") != previous_status:
+            app.logger.info(
+                "Download %s: Status %s -> %s",
+                download_id,
+                previous_status or "unbekannt",
+                item.get("status"),
+            )
 
 
 def icloud_is_configured():
@@ -373,6 +431,11 @@ def validate_video_url(value):
 
 
 def download_video(download_id, url):
+    app.logger.info(
+        "Video-Download %s gestartet: %s",
+        download_id,
+        redact_log_text(url),
+    )
     update_download(download_id, {"status": "downloading", "message": "Download wird vorbereitet."})
     used_bytes = local_media_size_bytes()
     available_bytes = MAX_LOCAL_STORAGE_BYTES - used_bytes
@@ -392,6 +455,7 @@ def download_video(download_id, url):
         for path in MEDIA_DIR.iterdir()
         if path.is_file() and path.suffix.lower() in VIDEO_EXTENSIONS
     }
+    last_progress_log_at = [0.0]
 
     def report_progress(info):
         if info.get("status") == "downloading":
@@ -412,7 +476,23 @@ def download_video(download_id, url):
                 "title": (info.get("info_dict") or {}).get("title") or info.get("filename", ""),
                 "message": "Video wird heruntergeladen.",
             })
+            current_time = time.monotonic()
+            if current_time - last_progress_log_at[0] >= 10 or (total and downloaded >= total):
+                last_progress_log_at[0] = current_time
+                app.logger.info(
+                    "Download %s Fortschritt: %s/%s Bytes, %.1f%%, Geschwindigkeit %s B/s, "
+                    "Restzeit %s Sekunden, Fragment %s/%s",
+                    download_id,
+                    downloaded,
+                    total or "unbekannt",
+                    progress,
+                    info.get("speed") or 0,
+                    info.get("eta") if info.get("eta") is not None else "unbekannt",
+                    info.get("fragment_index") or "unbekannt",
+                    info.get("fragment_count") or "unbekannt",
+                )
         elif info.get("status") == "finished":
+            app.logger.info("Download %s: Video-Stream vollständig empfangen.", download_id)
             update_download(download_id, {
                 "progress": 100,
                 "message": "Download abgeschlossen, MP4 wird vorbereitet.",
@@ -429,8 +509,10 @@ def download_video(download_id, url):
         "overwrites": False,
         "outtmpl": str(MEDIA_DIR / "%(title).180B [%(id)s].%(ext)s"),
         "progress_hooks": [report_progress],
+        "logger": YtDlpLogger(download_id),
+        "verbose": True,
         "quiet": True,
-        "no_warnings": True,
+        "no_warnings": False,
     }
 
     try:
@@ -466,8 +548,13 @@ def download_video(download_id, url):
         })
         upload_to_icloud(download_id, filepath)
     except Exception as exc:
-        app.logger.exception("Video-Download %s fehlgeschlagen", download_id)
-        message = str(exc)[:500] or "Download oder iCloud-Upload fehlgeschlagen."
+        app.logger.error(
+            "Video-Download %s fehlgeschlagen: %s\n%s",
+            download_id,
+            redact_log_text(exc),
+            redact_log_text(traceback.format_exc()),
+        )
+        message = redact_log_text(exc)[:500] or "Download oder iCloud-Upload fehlgeschlagen."
         if "downloaded file is empty" in message.lower():
             message = EMPTY_SOURCE_MESSAGE
         update_download(download_id, {

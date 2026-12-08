@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import hmac
 import json
+import logging
 import mimetypes
 import os
 import re
@@ -50,6 +51,7 @@ MEDIA_DIR.mkdir(parents=True, exist_ok=True)
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 
 app = Flask(__name__)
+app.logger.setLevel(logging.INFO)
 app.secret_key = os.environ.get("FLASK_SECRET_KEY")
 if not app.secret_key:
     if SESSION_SECRET_FILE.is_file():

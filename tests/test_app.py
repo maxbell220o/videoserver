@@ -1,4 +1,5 @@
 import json
+import logging
 import sys
 import tempfile
 import unittest
@@ -78,6 +79,9 @@ class VideoServerTests(unittest.TestCase):
         self.assertEqual(info_log.call_args.args[1], "download-id")
         self.assertNotIn("secret", str(info_log.call_args))
         self.assertNotIn("private", str(warning_log.call_args))
+
+    def test_application_logger_allows_yt_dlp_info_diagnostics(self):
+        self.assertTrue(app.app.logger.isEnabledFor(logging.INFO))
 
     def test_accepts_http_video_url_and_queues_it(self):
         response = self.client.post("/api/download", json={"url": "https://example.com/video"})

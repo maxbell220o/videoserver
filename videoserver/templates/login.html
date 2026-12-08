@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="de" data-base-path="{{ base_path }}">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101827">
+  <title>Admin-Anmeldung · Video Server</title>
+  <link rel="stylesheet" href="{{ base_path }}/static/styles.css">
+</head>
+<body>
+  <main class="app-shell login-shell">
+    <header class="topbar">
+      <div>
+        <p class="eyebrow">Video Server</p>
+        <h1>Admin-Anmeldung</h1>
+        <p class="subtitle">Die Mediathek bleibt ohne Admin-Anmeldung erreichbar.</p>
+      </div>
+      <a class="nav-link" href="{{ base_path }}/">Zur Mediathek</a>
+    </header>
+    <section class="panel login-panel">
+      <form method="post" action="{{ base_path }}/login">
+        <label for="username">Benutzername</label>
+        <input id="username" name="username" autocomplete="username" required>
+        <label for="password">Passwort</label>
+        <input id="password" name="password" type="password" autocomplete="current-password" required>
+        <button type="submit">Anmelden</button>
+      </form>
+      {% if error %}
+      <p class="message error-message" role="alert">{{ error }}</p>
+      {% endif %}
+      <p class="muted security-note">Benutzername und Passwort werden in der Konfiguration dieser Home-Assistant-App gespeichert.</p>
+    </section>
+  </main>
+</body>
+</html>

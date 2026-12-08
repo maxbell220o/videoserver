@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#101827">
-  <title>Video Server</title>
+  <title>Mediathek · Video Server</title>
   <link rel="stylesheet" href="{{ base_path }}/static/styles.css">
 </head>
 <body>
@@ -12,76 +12,22 @@
     <header class="topbar">
       <div>
         <p class="eyebrow">Home Assistant</p>
-        <h1>Video Server</h1>
-        <p class="subtitle">Videos speichern, ansehen und verwalten.</p>
+        <h1>Deine Mediathek</h1>
+        <p class="subtitle">Videos ansehen und als MP4 herunterladen.</p>
       </div>
-      <span class="account-pill">Mit Home Assistant angemeldet</span>
+      <a class="nav-link" href="{{ base_path }}/admin">Admin</a>
     </header>
 
     <main>
-      <section class="panel download-panel">
-        <div>
-          <p class="eyebrow">Video hinzufügen</p>
-          <h2>Video-URL eingeben</h2>
-          <p class="muted">Videos werden in iCloud Drive gespeichert. Auf dem Raspberry Pi stehen lokal insgesamt maximal 5 GB für Videos zur Verfügung.</p>
-          <p id="local-storage-status" class="muted" role="status">Lokaler Speicher wird geprüft …</p>
-        </div>
-        <form id="download-form">
-          <label for="video-url">Video-URL</label>
-          <div class="url-row">
-            <input id="video-url" type="url" inputmode="url" placeholder="https://..." required>
-            <button id="download-button" type="submit">Herunterladen</button>
-          </div>
-        </form>
-        <p id="form-message" class="message" role="status" aria-live="polite"></p>
-      </section>
-
-      <section class="panel icloud-panel">
-        <div>
-          <p class="eyebrow">Cloud-Speicher</p>
-          <h2>iCloud Drive</h2>
-          <p id="icloud-status" class="muted" role="status">Verbindung wird geprüft …</p>
-        </div>
-        <details id="icloud-settings">
-          <summary>Apple-Konto verbinden oder Verbindung erneuern</summary>
-          <form id="icloud-setup-form" class="icloud-form">
-            <label for="apple-id">Apple-ID</label>
-            <input id="apple-id" type="email" autocomplete="username" required>
-            <label for="apple-password">Apple-Passwort</label>
-            <input id="apple-password" type="password" autocomplete="current-password" required>
-            <button type="submit">Mit iCloud Drive verbinden</button>
-          </form>
-          <form id="icloud-verify-form" class="icloud-form" hidden>
-            <label id="icloud-prompt" for="icloud-code">Apple-Bestätigungscode</label>
-            <input id="icloud-code" type="text" autocomplete="one-time-code" required>
-            <button type="submit">Bestätigen</button>
-          </form>
-          <p id="icloud-message" class="message" role="status" aria-live="polite"></p>
-          <p class="muted security-note">Das Apple-Passwort wird nur für die Anmeldung verwendet. Rclone speichert es verschleiert, nicht verschlüsselt, in der nur für das Add-on lesbaren Konfiguration. Der Bestätigungscode wird von Apple angefordert.</p>
-        </details>
-      </section>
-
-      <section class="section">
-        <div class="section-heading">
-          <div>
-            <p class="eyebrow">Aktivität</p>
-            <h2>Laufende Downloads</h2>
-          </div>
-          <span id="download-count" class="count"></span>
-        </div>
-        <div id="downloads-list" class="downloads-list">
-          <p class="muted">Downloads werden geladen …</p>
-        </div>
-      </section>
-
-      <section class="section">
+      <section class="section library-section">
         <div class="section-heading">
           <div>
             <p class="eyebrow">Deine Sammlung</p>
-            <h2>Mediathek</h2>
+            <h2>Videos</h2>
           </div>
           <span id="media-count" class="count"></span>
         </div>
+        <p id="local-storage-status" class="muted" role="status">Lokaler Speicher wird geprüft …</p>
         <div id="media-list" class="media-list">
           <p class="muted">Mediathek wird geladen …</p>
         </div>

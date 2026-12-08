@@ -22,6 +22,7 @@ class VideoServerTests(unittest.TestCase):
             patch.object(app, "DATA_DIR", self.data_directory),
             patch.object(app, "DOWNLOADS_FILE", self.data_directory / "downloads.json"),
             patch.object(app, "RCLONE_CONFIG_FILE", self.data_directory / "rclone.conf"),
+            patch.object(app, "ADMIN_OPTIONS_FILE", self.data_directory / "options.json"),
             patch.object(app.DOWNLOAD_EXECUTOR, "submit"),
         ]
         for item in self.patches:
@@ -29,6 +30,8 @@ class VideoServerTests(unittest.TestCase):
         app.PENDING_ICLOUD_AUTH = None
         app.app.config.update(TESTING=True)
         self.client = app.app.test_client()
+        with self.client.session_transaction() as session:
+            session["admin_authenticated"] = True
 
     def tearDown(self):
         for item in reversed(self.patches):
@@ -55,6 +58,39 @@ class VideoServerTests(unittest.TestCase):
         self.assertEqual(response.status_code, 202)
         self.assertEqual(response.get_json()["download"]["status"], "queued")
         app.DOWNLOAD_EXECUTOR.submit.assert_called_once()
+
+    def test_library_is_homepage_and_admin_api_requires_password(self):
+        app.write_downloads([{"id": "private", "url": "https://example.com/private"}])
+        self.client.post("/logout")
+
+        homepage = self.client.get("/")
+        public_status = self.client.get("/api/status")
+        admin_status = self.client.get("/api/admin/status")
+        download = self.client.post("/api/download", json={"url": "https://example.com/video"})
+
+        self.assertEqual(homepage.status_code, 200)
+        self.assertIn(b"Deine Mediathek", homepage.data)
+        self.assertNotIn(b"download-form", homepage.data)
+        self.assertNotIn("downloads", public_status.get_json())
+        self.assertEqual(admin_status.status_code, 401)
+        self.assertEqual(download.status_code, 401)
+
+    def test_admin_login_uses_addon_configuration(self):
+        app.ADMIN_OPTIONS_FILE.write_text(
+            json.dumps({"admin_username": "owner", "admin_password": "correct horse"}),
+            encoding="utf-8",
+        )
+        self.client.post("/logout")
+
+        invalid = self.client.post("/login", data={"username": "owner", "password": "wrong"})
+        self.assertEqual(invalid.status_code, 401)
+
+        accepted = self.client.post(
+            "/login",
+            data={"username": "owner", "password": "correct horse"},
+        )
+        self.assertEqual(accepted.status_code, 302)
+        self.assertEqual(self.client.get("/admin").status_code, 200)
 
     def test_rejects_download_when_local_storage_is_full(self):
         with patch("app.local_media_size_bytes", return_value=app.MAX_LOCAL_STORAGE_BYTES):
@@ -107,6 +143,29 @@ class VideoServerTests(unittest.TestCase):
         self.assertEqual(saved["speed_bytes_per_second"], 2.5)
         self.assertEqual(saved["eta_seconds"], 38)
         upload.assert_not_called()
+
+    def test_worker_explains_empty_video_source(self):
+        record = {"id": "empty-source", "status": "queued"}
+        app.write_downloads([record])
+        failure = app.yt_dlp.utils.DownloadError("ERROR: The downloaded file is empty")
+
+        with patch("app.yt_dlp.YoutubeDL", side_effect=failure):
+            app.download_video("empty-source", "https://example.com/episode")
+
+        saved = app.read_downloads()[0]
+        self.assertEqual(saved["status"], "error")
+        self.assertIn("leere Datei geliefert", saved["message"])
+
+    def test_existing_empty_source_error_is_made_readable(self):
+        app.write_downloads([{
+            "id": "old-empty-source",
+            "status": "error",
+            "message": "ERROR: The downloaded file is empty",
+        }])
+
+        app.recover_interrupted_downloads()
+
+        self.assertIn("leere Datei geliefert", app.read_downloads()[0]["message"])
 
     def test_worker_saves_successful_download_as_mediathek_item(self):
         record = {

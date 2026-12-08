@@ -1,7 +1,7 @@
 name: "Video Server"
 slug: "videoserver"
 description: "Videos per URL herunterladen, ansehen und als MP4 speichern."
-version: "0.2.4"
+version: "0.2.5"
 arch:
   - amd64
   - aarch64
@@ -16,5 +16,9 @@ panel_icon: mdi:video
 panel_title: "Video Server"
 map:
   - media:rw
-options: {}
-schema: {}
+options:
+  admin_username: "admin"
+  admin_password: ""
+schema:
+  admin_username: str
+  admin_password: password

@@ -1,22 +1,25 @@
 #!/usr/bin/env python3
+import hmac
 import json
 import mimetypes
 import os
 import re
+import secrets
 import socket
 import subprocess
 import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from functools import wraps
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 from urllib.parse import urlparse
 
 import yt_dlp
-from flask import Flask, jsonify, render_template, request, send_from_directory
+from flask import Flask, jsonify, redirect, render_template, request, send_from_directory, session
 from waitress import serve
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -24,9 +27,16 @@ MEDIA_DIR = Path(os.environ.get("VIDEO_DIR", str(BASE_DIR / "media"))).resolve()
 DATA_DIR = Path(os.environ.get("DATA_DIR", str(BASE_DIR / "data"))).resolve()
 DOWNLOADS_FILE = DATA_DIR / "downloads.json"
 RCLONE_CONFIG_FILE = DATA_DIR / "rclone.conf"
+ADMIN_OPTIONS_FILE = DATA_DIR / "options.json"
+SESSION_SECRET_FILE = DATA_DIR / "session.key"
 RCLONE_BINARY = os.environ.get("RCLONE_BINARY", "rclone")
 RCLONE_RC_ADDRESS = "http://127.0.0.1:5579/"
 MAX_LOCAL_STORAGE_BYTES = 5_000_000_000
+EMPTY_SOURCE_MESSAGE = (
+    "Die Videoquelle hat eine leere Datei geliefert. Prüfe, ob die URL direkt "
+    "zu einer einzelnen, öffentlich abspielbaren Folge führt. Manche Inhalte "
+    "sind für den Downloader nicht verfügbar."
+)
 VIDEO_EXTENSIONS = {".mp4"}
 DOWNLOADS_LOCK = threading.RLock()
 DOWNLOAD_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="video-download")
@@ -39,6 +49,52 @@ MEDIA_DIR.mkdir(parents=True, exist_ok=True)
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 
 app = Flask(__name__)
+app.secret_key = os.environ.get("FLASK_SECRET_KEY")
+if not app.secret_key:
+    if SESSION_SECRET_FILE.is_file():
+        app.secret_key = SESSION_SECRET_FILE.read_text(encoding="ascii").strip()
+    else:
+        app.secret_key = secrets.token_hex(32)
+        SESSION_SECRET_FILE.write_text(app.secret_key, encoding="ascii")
+        SESSION_SECRET_FILE.chmod(0o600)
+app.config.update(
+    PERMANENT_SESSION_LIFETIME=timedelta(hours=12),
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="Lax",
+)
+
+
+def ingress_base_path():
+    return request.headers.get("X-Ingress-Path", "").rstrip("/")
+
+
+def read_admin_credentials():
+    if not ADMIN_OPTIONS_FILE.is_file():
+        return "", ""
+    try:
+        options = json.loads(ADMIN_OPTIONS_FILE.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        app.logger.error("Die Add-on-Konfiguration kann nicht gelesen werden: %s", exc)
+        return "", ""
+    if not isinstance(options, dict):
+        app.logger.error("Die Add-on-Konfiguration hat ein ungültiges Format.")
+        return "", ""
+    return str(options.get("admin_username") or ""), str(options.get("admin_password") or "")
+
+
+def admin_required(view):
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        if not session.get("admin_authenticated"):
+            if request.path.startswith("/api/"):
+                return jsonify({"ok": False, "error": "Admin-Anmeldung erforderlich."}), 401
+            return render_template(
+                "login.html",
+                base_path=ingress_base_path(),
+                error="",
+            ), 401
+        return view(*args, **kwargs)
+    return wrapped
 
 
 def now():
@@ -411,10 +467,13 @@ def download_video(download_id, url):
         upload_to_icloud(download_id, filepath)
     except Exception as exc:
         app.logger.exception("Video-Download %s fehlgeschlagen", download_id)
+        message = str(exc)[:500] or "Download oder iCloud-Upload fehlgeschlagen."
+        if "downloaded file is empty" in message.lower():
+            message = EMPTY_SOURCE_MESSAGE
         update_download(download_id, {
             "status": "error",
             "icloud_synced": False,
-            "message": str(exc)[:500] or "Download oder iCloud-Upload fehlgeschlagen.",
+            "message": message,
         })
 
 
@@ -426,6 +485,15 @@ def recover_interrupted_downloads():
             item.update({
                 "status": "error",
                 "message": "Der Server wurde während Download oder iCloud-Upload neu gestartet. Bitte erneut versuchen.",
+                "updated_at": now(),
+            })
+            changed = True
+        elif (
+            item.get("status") == "error"
+            and "downloaded file is empty" in str(item.get("message") or "").lower()
+        ):
+            item.update({
+                "message": EMPTY_SOURCE_MESSAGE,
                 "updated_at": now(),
             })
             changed = True
@@ -454,15 +522,66 @@ def list_media():
 
 @app.get("/")
 def index():
-    ingress_path = request.headers.get("X-Ingress-Path", "").rstrip("/")
-    return render_template("index.html", base_path=ingress_path)
+    return render_template("index.html", base_path=ingress_base_path())
+
+
+@app.get("/admin")
+@admin_required
+def admin():
+    return render_template("admin.html", base_path=ingress_base_path())
+
+
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    base_path = ingress_base_path()
+    error = ""
+    if request.method == "POST":
+        configured_username, configured_password = read_admin_credentials()
+        username = request.form.get("username", "")
+        password = request.form.get("password", "")
+        authenticated = False
+        if not configured_username or not configured_password:
+            error = "Lege zuerst Admin-Benutzername und Passwort in der Add-on-Konfiguration fest."
+        else:
+            username_matches = hmac.compare_digest(
+                username.encode("utf-8"),
+                configured_username.encode("utf-8"),
+            )
+            password_matches = hmac.compare_digest(
+                password.encode("utf-8"),
+                configured_password.encode("utf-8"),
+            )
+            authenticated = username_matches and password_matches
+        if authenticated:
+            session.clear()
+            session["admin_authenticated"] = True
+            session.permanent = True
+            return redirect(f"{base_path}/admin")
+        if not error:
+            error = "Benutzername oder Passwort ist falsch."
+    return render_template("login.html", base_path=base_path, error=error), 401 if error else 200
+
+
+@app.post("/logout")
+def logout():
+    session.clear()
+    return redirect(f"{ingress_base_path()}/")
 
 
 @app.get("/api/status")
 def api_status():
     return jsonify({
-        "downloads": read_downloads(),
         "media": list_media(),
+        "local_storage_used": local_media_size_bytes(),
+        "local_storage_limit": MAX_LOCAL_STORAGE_BYTES,
+    })
+
+
+@app.get("/api/admin/status")
+@admin_required
+def api_admin_status():
+    return jsonify({
+        "downloads": read_downloads(),
         "local_storage_used": local_media_size_bytes(),
         "local_storage_limit": MAX_LOCAL_STORAGE_BYTES,
         "icloud_configured": icloud_is_configured(),
@@ -471,6 +590,7 @@ def api_status():
 
 
 @app.post("/api/download")
+@admin_required
 def api_download():
     payload = request.get_json(silent=True) or {}
     url = validate_video_url(payload.get("url") if isinstance(payload, dict) else None)
@@ -502,6 +622,7 @@ def api_download():
 
 
 @app.post("/api/icloud/setup")
+@admin_required
 def api_icloud_setup():
     payload = request.get_json(silent=True) or {}
     if not isinstance(payload, dict):
@@ -517,6 +638,7 @@ def api_icloud_setup():
 
 
 @app.post("/api/icloud/verify")
+@admin_required
 def api_icloud_verify():
     payload = request.get_json(silent=True) or {}
     if not isinstance(payload, dict):
@@ -531,6 +653,7 @@ def api_icloud_verify():
 
 
 @app.post("/api/icloud/upload/<download_id>")
+@admin_required
 def api_icloud_upload(download_id):
     items = read_downloads()
     item = next((entry for entry in items if entry.get("id") == download_id), None)

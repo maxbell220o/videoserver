@@ -2,7 +2,15 @@
 
 Dieses GitHub-Repository enthält ein Home-Assistant-App-Repository mit dem
 Add-on **Video Server**. Es lädt Videos über eine URL herunter, speichert sie
-als MP4 in iCloud Drive und bietet eine Mediathek zum Ansehen und Herunterladen.
+als MP4 in iCloud Drive und zeigt sie auf der Startseite in einer Mediathek zum
+Ansehen und Herunterladen.
+
+Die Mediathek ist unter Home Assistant Ingress erreichbar. Die Verwaltung unter
+**Admin** ist zusätzlich mit einem eigenen Passwort geschützt. Benutzername und
+Passwort werden in Home Assistant unter **Einstellungen > Apps > Video Server >
+Konfiguration** festgelegt. Das Passwort nicht in GitHub eintragen. Das
+Passwortfeld wird in Home Assistant maskiert; die Add-on-Konfiguration selbst
+ist jedoch kein verschlüsselter Passwortspeicher.
 
 ## Einmalige Installation über GitHub
 
@@ -34,6 +42,8 @@ Passwörter oder privaten Zugangsdaten dort eintragen.
 Bei einem normalen Add-on-Update bleiben die Videos in `/media/mediaserver`
 und die Add-on-Daten in `/data` erhalten. Das Add-on darf dafür nicht
 deinstalliert oder seine Daten zurückgesetzt werden.
+In `/data` liegen unter anderem die Admin-Einstellungen und die iCloud-
+Konfiguration; eine Add-on-Deinstallation kann diese Daten entfernen.
 
 ### Build-Fehler bei der Installation
 
@@ -62,8 +72,16 @@ Die iCloud-Anmeldung läuft direkt auf Home Assistant. Rclones iCloud-Backend
 ist experimentell; möglicherweise wird nach etwa 30 Tagen eine erneute
 Zwei-Faktor-Anmeldung benötigt. Die Meldung „Invalid Session Token“ trat in
 älteren Rclone-Versionen wegen Apples Änderung des Anmeldeverfahrens auf; das
-Add-on verwendet jetzt die Version mit dem Upstream-Fix. Details stehen in
-[`videoserver/README.md`](./videoserver/README.md).
+Add-on verwendet jetzt Rclone `1.76.0`, das den Upstream-Fix enthält.
+
+### Fehler „The downloaded file is empty“
+
+Diese Meldung bedeutet, dass die Videoquelle keine Videodaten geliefert hat.
+Das kann bei einer nicht verfügbaren Folge, einer nicht unterstützten Quelle
+oder einer Zugangsbeschränkung passieren. Verwende die Seite einer einzelnen,
+öffentlich abspielbaren Folge und prüfe, ob sie im offiziellen Player verfügbar
+ist. Der Video Server kann keine Inhalte herunterladen, die die Quelle nicht
+bereitstellt.
 
 ## Repository-Struktur
 

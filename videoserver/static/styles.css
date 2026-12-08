@@ -30,9 +30,18 @@ h2 { margin-bottom: 0; font-size: clamp(1.35rem, 3vw, 1.8rem); }
 .subtitle, .muted, .download-message, .media-details { color: var(--muted); }
 .subtitle { margin-bottom: 0; }
 .account-pill { padding: 9px 13px; border: 1px solid rgba(115, 221, 176, .35); border-radius: 999px; background: rgba(115, 221, 176, .09); color: var(--accent); font-size: .84rem; white-space: nowrap; }
+.nav-actions { display: flex; align-items: center; gap: 10px; }
+.nav-actions form { margin: 0; }
+.nav-link { display: inline-block; padding: 10px 14px; border: 1px solid rgba(115, 221, 176, .35); border-radius: 10px; color: var(--accent); font-weight: 700; text-decoration: none; white-space: nowrap; }
 .panel, .download-item, .media-card { border: 1px solid var(--border); border-radius: 17px; background: rgba(21, 31, 48, .92); box-shadow: 0 14px 35px rgba(0, 0, 0, .13); }
 .download-panel { display: grid; gap: 20px; padding: clamp(20px, 4vw, 30px); }
 .icloud-panel { display: grid; gap: 17px; margin-top: 16px; padding: clamp(20px, 4vw, 25px); }
+.login-shell { max-width: 720px; }
+.login-panel { padding: clamp(20px, 4vw, 30px); }
+.login-panel form { display: grid; gap: 10px; }
+.login-panel form button { margin-top: 8px; }
+.login-panel .security-note { margin: 16px 0 0; }
+.secondary-button { padding: 10px 14px; border: 1px solid var(--border); background: var(--panel-light); color: var(--text); }
 .download-panel .muted { margin: 10px 0 0; }
 .icloud-panel > div > .muted { margin: 10px 0 0; }
 details > summary { color: var(--accent); cursor: pointer; font-weight: 700; }
@@ -75,6 +84,7 @@ code { color: var(--accent); }
 @media (max-width: 650px) {
   .app-shell { width: min(100% - 24px, 1120px); padding-top: 24px; }
   .topbar { align-items: flex-start; flex-direction: column; }
+  .nav-actions { width: 100%; }
   .url-row { flex-direction: column; }
   .url-row button { width: 100%; }
 }

@@ -30,10 +30,10 @@ function renderDownloads(items) {
       makeElement('span', `status status-${item.status}`, {
         queued: 'Wartet',
         downloading: 'Lädt',
-        compressing: 'Komprimiert',
-        uploading: 'Speichert in iCloud',
+        compressing: 'Komprimiert Video',
+        uploading: 'Lädt in iCloud hoch',
         deleting: 'Wird gelöscht',
-        done: 'Fertig',
+        done: 'Fertig – in iCloud gespeichert',
         error: 'Fehler',
       }[item.status] || item.status),
     );

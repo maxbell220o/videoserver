@@ -14,6 +14,8 @@ ist jedoch kein verschlüsselter Passwortspeicher.
 Im Admin-Bereich lassen sich fertige Videos endgültig löschen. Dabei werden
 eine bestätigte iCloud-Kopie und die lokale Kopie entfernt; bei einem
 iCloud-Fehler bleibt die lokale Datei erhalten.
+Der Downloadstatus unterscheidet den iCloud-Upload von einem vollständig
+abgeschlossenen, in iCloud gespeicherten Video.
 
 ## Einmalige Installation über GitHub
 

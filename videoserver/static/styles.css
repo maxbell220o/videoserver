@@ -76,7 +76,9 @@ button:disabled { opacity: .6; cursor: wait; }
 .media-title { margin: 13px 2px 6px; overflow-wrap: anywhere; font-size: 1rem; }
 .media-details { margin: 0 2px 13px; font-size: .82rem; }
 .download-link { display: inline-block; padding: 9px 12px; font-size: .87rem; }
-.retry-button { margin-top: 12px; padding: 9px 12px; background: var(--panel-light); color: var(--accent); font-size: .85rem; }
+.retry-button, .delete-video-button { margin: 12px 8px 0 0; padding: 9px 12px; font-size: .85rem; }
+.retry-button { background: var(--panel-light); color: var(--accent); }
+.delete-video-button { background: rgba(255, 137, 137, .15); color: var(--danger); }
 .empty-state { margin: 0; padding: 18px; border: 1px dashed var(--border); border-radius: 12px; color: var(--muted); }
 footer { margin-top: 38px; color: var(--muted); font-size: .84rem; }
 code { color: var(--accent); }

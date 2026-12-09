@@ -99,6 +99,7 @@ class VideoServerTests(unittest.TestCase):
         public_status = self.client.get("/api/status")
         admin_status = self.client.get("/api/admin/status")
         download = self.client.post("/api/download", json={"url": "https://example.com/video"})
+        delete = self.client.delete("/api/download/private")
 
         self.assertEqual(homepage.status_code, 200)
         self.assertIn(b"Deine Mediathek", homepage.data)
@@ -106,6 +107,7 @@ class VideoServerTests(unittest.TestCase):
         self.assertNotIn("downloads", public_status.get_json())
         self.assertEqual(admin_status.status_code, 401)
         self.assertEqual(download.status_code, 401)
+        self.assertEqual(delete.status_code, 401)
 
     def test_admin_login_uses_addon_configuration(self):
         app.ADMIN_OPTIONS_FILE.write_text(
@@ -413,6 +415,88 @@ class VideoServerTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertTrue(app.read_downloads()[0]["last_viewed_at"])
+
+    def test_admin_delete_removes_local_and_confirmed_icloud_video(self):
+        video = self.media_directory / "clip.mp4"
+        video.write_bytes(b"mp4 content")
+        self.data_directory.joinpath("rclone.conf").write_text(
+            "[icloud]\ntype = iclouddrive\n",
+            encoding="utf-8",
+        )
+        app.write_downloads([{
+            "id": "clip-download",
+            "file": "clip.mp4",
+            "status": "done",
+            "icloud_synced": True,
+        }])
+
+        with patch("app.subprocess.run", return_value=CompletedProcess([], 0, "", "")) as run:
+            response = self.client.delete("/api/download/clip-download")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(app.read_downloads(), [])
+        self.assertFalse(video.exists())
+        self.assertEqual(run.call_args.args[0][1:3], ["deletefile", "icloud:Video Server/clip.mp4"])
+
+    def test_admin_delete_keeps_local_copy_if_icloud_delete_fails(self):
+        video = self.media_directory / "clip.mp4"
+        video.write_bytes(b"mp4 content")
+        self.data_directory.joinpath("rclone.conf").write_text(
+            "[icloud]\ntype = iclouddrive\n",
+            encoding="utf-8",
+        )
+        app.write_downloads([{
+            "id": "clip-download",
+            "file": "clip.mp4",
+            "status": "done",
+            "icloud_synced": True,
+        }])
+
+        with patch(
+            "app.subprocess.run",
+            return_value=CompletedProcess([], 1, "", "iCloud unavailable"),
+        ):
+            response = self.client.delete("/api/download/clip-download")
+
+        self.assertEqual(response.status_code, 502)
+        self.assertTrue(video.is_file())
+        saved = app.read_downloads()[0]
+        self.assertEqual(saved["status"], "error")
+        self.assertTrue(saved["icloud_synced"])
+
+    def test_admin_delete_removes_local_only_video_without_rclone(self):
+        video = self.media_directory / "local-only.mp4"
+        video.write_bytes(b"mp4 content")
+        app.write_downloads([{
+            "id": "local-download",
+            "file": "local-only.mp4",
+            "status": "error",
+            "icloud_synced": False,
+        }])
+
+        with patch("app.subprocess.run") as run:
+            response = self.client.delete("/api/download/local-download")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(video.exists())
+        self.assertEqual(app.read_downloads(), [])
+        run.assert_not_called()
+
+    def test_admin_cannot_delete_video_while_upload_is_running(self):
+        video = self.media_directory / "clip.mp4"
+        video.write_bytes(b"mp4 content")
+        app.write_downloads([{
+            "id": "uploading",
+            "file": "clip.mp4",
+            "status": "uploading",
+            "icloud_synced": False,
+        }])
+
+        response = self.client.delete("/api/download/uploading")
+
+        self.assertEqual(response.status_code, 409)
+        self.assertTrue(video.is_file())
+        self.assertEqual(app.read_downloads()[0]["status"], "uploading")
 
     def test_cache_rotation_removes_oldest_confirmed_icloud_copy(self):
         oldest = self.media_directory / "oldest.mp4"

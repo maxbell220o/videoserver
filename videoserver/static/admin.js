@@ -30,7 +30,9 @@ function renderDownloads(items) {
       makeElement('span', `status status-${item.status}`, {
         queued: 'Wartet',
         downloading: 'Lädt',
+        compressing: 'Komprimiert',
         uploading: 'Speichert in iCloud',
+        deleting: 'Wird gelöscht',
         done: 'Fertig',
         error: 'Fehler',
       }[item.status] || item.status),
@@ -66,6 +68,15 @@ function renderDownloads(items) {
       retryButton.type = 'button';
       retryButton.addEventListener('click', () => retryIcloudUpload(item.id, retryButton));
       card.append(retryButton);
+    }
+    if (
+      item.file
+      && !['queued', 'downloading', 'compressing', 'uploading', 'deleting'].includes(item.status)
+    ) {
+      const deleteButton = makeElement('button', 'delete-video-button', 'Video endgültig löschen');
+      deleteButton.type = 'button';
+      deleteButton.addEventListener('click', () => deleteVideo(item, deleteButton));
+      card.append(deleteButton);
     }
     downloadsList.append(card);
   });
@@ -137,6 +148,35 @@ async function retryIcloudUpload(downloadId, button) {
     );
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || 'Der iCloud-Upload konnte nicht gestartet werden.');
+    await refresh();
+  } catch (error) {
+    button.disabled = false;
+    formMessage.textContent = error.message;
+    formMessage.classList.add('error-message');
+  }
+}
+
+async function deleteVideo(item, button) {
+  const targetDescription = item.icloud_synced
+    ? 'die lokale Datei und die iCloud-Kopie'
+    : 'die lokale Videodatei';
+  if (!window.confirm(`Soll ${targetDescription} von „${item.title || item.file}“ endgültig gelöscht werden?`)) {
+    return;
+  }
+
+  button.disabled = true;
+  formMessage.textContent = '';
+  formMessage.classList.remove('error-message');
+  try {
+    const response = await fetch(
+      apiUrl(`api/download/${encodeURIComponent(item.id)}`),
+      {method: 'DELETE'},
+    );
+    const data = await response.json();
+    if (!response.ok || !data.ok) {
+      throw new Error(data.error || 'Das Video konnte nicht gelöscht werden.');
+    }
+    formMessage.textContent = data.message || 'Video gelöscht.';
     await refresh();
   } catch (error) {
     button.disabled = false;

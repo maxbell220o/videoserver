@@ -11,6 +11,9 @@ Passwort werden in Home Assistant unter **Einstellungen > Apps > Video Server >
 Konfiguration** festgelegt. Das Passwort nicht in GitHub eintragen. Das
 Passwortfeld wird in Home Assistant maskiert; die Add-on-Konfiguration selbst
 ist jedoch kein verschlüsselter Passwortspeicher.
+Im Admin-Bereich lassen sich fertige Videos endgültig löschen. Dabei werden
+eine bestätigte iCloud-Kopie und die lokale Kopie entfernt; bei einem
+iCloud-Fehler bleibt die lokale Datei erhalten.
 
 ## Einmalige Installation über GitHub
 

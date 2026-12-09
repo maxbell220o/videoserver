@@ -1035,6 +1035,116 @@ def api_icloud_upload(download_id):
     return jsonify({"ok": True}), 202
 
 
+@app.delete("/api/download/<download_id>")
+@admin_required
+def api_delete_download(download_id):
+    with DOWNLOADS_LOCK:
+        items = read_downloads()
+        item = next((entry for entry in items if entry.get("id") == download_id), None)
+        if not item or not item.get("file"):
+            return jsonify({"ok": False, "error": "Das Video wurde nicht gefunden."}), 404
+
+        filename = item["file"]
+        if (
+            not isinstance(filename, str)
+            or Path(filename).name != filename
+            or Path(filename).suffix.lower() not in VIDEO_EXTENSIONS
+        ):
+            return jsonify({"ok": False, "error": "Der gespeicherte Videopfad ist ungültig."}), 400
+
+        target_path = MEDIA_DIR / filename
+        if target_path.is_symlink():
+            return jsonify({"ok": False, "error": "Symbolische Videopfade dürfen nicht gelöscht werden."}), 400
+        target = target_path.resolve()
+        if target.parent != MEDIA_DIR.resolve():
+            return jsonify({"ok": False, "error": "Der Videopfad liegt außerhalb des Medienspeichers."}), 400
+        if target.exists() and not target.is_file():
+            return jsonify({"ok": False, "error": "Der gespeicherte Videopfad ist keine Datei."}), 400
+
+        matching_items = [entry for entry in items if entry.get("file") == filename]
+        if any(
+            entry.get("status") in {"queued", "downloading", "compressing", "uploading", "deleting"}
+            for entry in matching_items
+        ):
+            return jsonify({"ok": False, "error": "Das Video wird gerade verarbeitet und kann noch nicht gelöscht werden."}), 409
+
+        icloud_synced = any(entry.get("icloud_synced") is True for entry in matching_items)
+        if icloud_synced and not icloud_is_configured():
+            return jsonify({
+                "ok": False,
+                "error": "iCloud ist nicht verbunden. Die lokale Datei bleibt zum Schutz erhalten.",
+            }), 409
+
+        for entry in matching_items:
+            entry["status"] = "deleting"
+            entry["message"] = "Video und vorhandene iCloud-Kopie werden gelöscht."
+            entry["updated_at"] = now()
+        write_downloads(items)
+
+    def record_delete_failure(message, cloud_deleted=False):
+        with DOWNLOADS_LOCK:
+            latest_items = read_downloads()
+            for entry in latest_items:
+                if entry.get("file") == filename:
+                    entry["status"] = "error"
+                    entry["message"] = message
+                    if cloud_deleted:
+                        entry["icloud_synced"] = False
+                    entry["updated_at"] = now()
+            write_downloads(latest_items)
+
+    cloud_deleted = False
+    if icloud_synced:
+        try:
+            result = subprocess.run(
+                [
+                    RCLONE_BINARY, "deletefile",
+                    f"icloud:Video Server/{filename}",
+                    "--config", str(RCLONE_CONFIG_FILE),
+                    "--retries", "2",
+                    "--low-level-retries", "3",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            message = "Die iCloud-Kopie konnte nicht gelöscht werden. Die lokale Datei bleibt erhalten."
+            app.logger.error("iCloud-Löschung für %s fehlgeschlagen: %s", filename, redact_log_text(exc))
+            record_delete_failure(message)
+            return jsonify({"ok": False, "error": message}), 502
+
+        if result.returncode != 0:
+            detail = redact_log_text((result.stderr or result.stdout or "").strip())[-300:]
+            if any(
+                phrase in detail.lower()
+                for phrase in ("not found", "doesn't exist", "does not exist")
+            ):
+                app.logger.info("iCloud-Kopie %s war bereits gelöscht.", filename)
+            else:
+                message = f"Die iCloud-Kopie konnte nicht gelöscht werden: {detail or 'Unbekannter Fehler.'}"
+                app.logger.error("iCloud-Löschung für %s fehlgeschlagen: %s", filename, message)
+                record_delete_failure(message)
+                return jsonify({"ok": False, "error": message}), 502
+        cloud_deleted = True
+
+    try:
+        if target.is_file():
+            target.unlink()
+    except OSError as exc:
+        message = "Die iCloud-Kopie wurde gelöscht, aber die lokale Videodatei konnte nicht entfernt werden."
+        app.logger.error("Lokale Löschung für %s fehlgeschlagen: %s", filename, exc)
+        record_delete_failure(message, cloud_deleted=cloud_deleted)
+        return jsonify({"ok": False, "error": message}), 500
+
+    with DOWNLOADS_LOCK:
+        latest_items = read_downloads()
+        write_downloads([entry for entry in latest_items if entry.get("file") != filename])
+    app.logger.info("Video %s und seine Download-Einträge wurden gelöscht.", filename)
+    return jsonify({"ok": True, "message": "Video gelöscht."})
+
+
 @app.get("/media/<path:filename>")
 def media_file(filename):
     if Path(filename).suffix.lower() not in VIDEO_EXTENSIONS:

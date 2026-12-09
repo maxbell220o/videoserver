@@ -68,20 +68,21 @@ class VideoServerTests(unittest.TestCase):
         self.assertIn("cdn.example/video.m3u8?[redacted]", redacted)
         self.assertIn("Authorization: [redacted]", redacted)
 
-    def test_yt_dlp_logger_writes_sanitized_debug_and_warning_entries(self):
-        logger = app.YtDlpLogger("download-id")
-        with patch.object(app.app.logger, "info") as info_log:
-            with patch.object(app.app.logger, "warning") as warning_log:
-                logger.debug("URL https://cdn.example/stream?token=secret")
-                logger.warning("HTTP 403 on https://cdn.example/stream?sig=private")
-
-        self.assertEqual(info_log.call_args.args[0], "yt-dlp[%s] %s")
-        self.assertEqual(info_log.call_args.args[1], "download-id")
-        self.assertNotIn("secret", str(info_log.call_args))
-        self.assertNotIn("private", str(warning_log.call_args))
-
     def test_application_logger_allows_yt_dlp_info_diagnostics(self):
         self.assertTrue(app.app.logger.isEnabledFor(logging.INFO))
+
+    def test_progress_parser_reads_percent_and_byte_counters(self):
+        progress = app.parse_ytdlp_progress(
+            "download: VIDEOSERVER_PROGRESS=42.5%|425|1000|1200|25.5|30"
+        )
+
+        self.assertEqual(progress, {
+            "progress": 42.5,
+            "downloaded_bytes": 425,
+            "total_bytes": 1000,
+            "speed_bytes_per_second": 25.5,
+            "eta_seconds": 30,
+        })
 
     def test_accepts_http_video_url_and_queues_it(self):
         response = self.client.post("/api/download", json={"url": "https://example.com/video"})
@@ -123,64 +124,70 @@ class VideoServerTests(unittest.TestCase):
         self.assertEqual(accepted.status_code, 302)
         self.assertEqual(self.client.get("/admin").status_code, 200)
 
-    def test_rejects_download_when_local_storage_is_full(self):
+    def test_queues_download_when_local_storage_is_full_for_safe_cache_rotation(self):
         with patch("app.local_media_size_bytes", return_value=app.MAX_LOCAL_STORAGE_BYTES):
             response = self.client.post("/api/download", json={"url": "https://example.com/video"})
 
-        self.assertEqual(response.status_code, 507)
-        self.assertIn("5 GB", response.get_json()["error"])
-        app.DOWNLOAD_EXECUTOR.submit.assert_not_called()
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(response.get_json()["download"]["status"], "queued")
+        app.DOWNLOAD_EXECUTOR.submit.assert_called_once()
 
-    def test_worker_stops_download_when_it_exceeds_remaining_local_storage(self):
+    def test_worker_protects_unsynced_videos_when_storage_is_full(self):
         record = {"id": "test-download", "status": "queued"}
         app.write_downloads([record])
+        existing_video = self.media_directory / "local-only.mp4"
+        existing_video.write_bytes(b"x" * 90)
 
-        class FakeDownloader:
-            def __init__(self, options):
-                self.options = options
+        class FakeProcess:
+            stdout = iter([
+                "VIDEOSERVER_PROGRESS=11.0%|11|100|100|2.5|35\n",
+            ])
+            returncode = 0
 
-            def __enter__(self):
-                return self
+            def wait(self, timeout=None):
+                return self.returncode
 
-            def __exit__(self, *_args):
-                return False
+            def poll(self):
+                return self.returncode
 
-            def extract_info(self, _url, download):
-                assert download is True
-                self.options["progress_hooks"][0]({
-                    "status": "downloading",
-                    "total_bytes": 100,
-                    "downloaded_bytes": 5,
-                    "speed": 2.5,
-                    "eta": 38,
-                })
-                self.options["progress_hooks"][0]({
-                    "status": "downloading",
-                    "total_bytes": 100,
-                    "downloaded_bytes": 11,
-                    "speed": 2.5,
-                    "eta": 35,
-                })
+            def terminate(self):
+                self.returncode = -15
 
-        with patch("app.local_media_size_bytes", return_value=app.MAX_LOCAL_STORAGE_BYTES - 10):
-            with patch("app.yt_dlp.YoutubeDL", side_effect=lambda options: FakeDownloader(options)):
+        def fake_popen(command, **_kwargs):
+            output_directory = Path(command[command.index("--output") + 1]).parent
+            output_directory.mkdir(parents=True, exist_ok=True)
+            (output_directory / "partial.mp4").write_bytes(b"x" * 11)
+            return FakeProcess()
+
+        with patch.object(app, "MAX_LOCAL_STORAGE_BYTES", 100):
+            with patch("app.subprocess.Popen", side_effect=fake_popen):
                 with patch("app.upload_to_icloud") as upload:
                     app.download_video("test-download", "https://example.com/video")
 
         saved = app.read_downloads()[0]
         self.assertEqual(saved["status"], "error")
-        self.assertIn("noch verfügbaren lokalen Speicher", saved["message"])
-        self.assertEqual(saved["progress"], 5.0)
+        self.assertIn("geschützt", saved["message"])
+        self.assertEqual(saved["progress"], 11.0)
         self.assertEqual(saved["speed_bytes_per_second"], 2.5)
-        self.assertEqual(saved["eta_seconds"], 38)
+        self.assertEqual(saved["eta_seconds"], 35)
+        self.assertTrue(existing_video.is_file())
         upload.assert_not_called()
 
     def test_worker_explains_empty_video_source(self):
         record = {"id": "empty-source", "status": "queued"}
         app.write_downloads([record])
-        failure = app.yt_dlp.utils.DownloadError("ERROR: The downloaded file is empty")
 
-        with patch("app.yt_dlp.YoutubeDL", side_effect=failure):
+        class FakeProcess:
+            stdout = iter(["ERROR: The downloaded file is empty\n"])
+            returncode = 1
+
+            def wait(self, timeout=None):
+                return self.returncode
+
+            def poll(self):
+                return self.returncode
+
+        with patch("app.subprocess.Popen", return_value=FakeProcess()):
             app.download_video("empty-source", "https://example.com/episode")
 
         saved = app.read_downloads()[0]
@@ -208,33 +215,130 @@ class VideoServerTests(unittest.TestCase):
         app.write_downloads([record])
         video = self.media_directory / "test.mp4"
 
-        class FakeDownloader:
-            def __enter__(self):
-                return self
+        class FakeProcess:
+            returncode = 0
 
-            def __exit__(self, *_args):
-                return False
+            def __init__(self):
+                self.stdout = iter([
+                    "[download] VIDEOSERVER_TITLE=Testvideo\n",
+                    "[download] VIDEOSERVER_DURATION=120.0\n",
+                    "[download] VIDEOSERVER_PROGRESS=100.0%|100|100|100|20|0\n",
+                ])
 
-            def extract_info(self, _url, download):
-                assert download is True
-                video.write_bytes(b"mp4 content")
-                return {"filepath": str(video), "title": "Testvideo"}
+            def wait(self, timeout=None):
+                return self.returncode
 
-        with patch("app.yt_dlp.YoutubeDL", return_value=FakeDownloader()):
+            def poll(self):
+                return self.returncode
+
+        def fake_popen(command, **_kwargs):
+            output_directory = Path(command[command.index("--output") + 1]).parent
+            output_directory.mkdir(parents=True, exist_ok=True)
+            (output_directory / video.name).write_bytes(b"mp4 content")
+            return FakeProcess()
+
+        with patch("app.subprocess.Popen", side_effect=fake_popen) as popen:
             with patch(
-                "app.upload_to_icloud",
-                side_effect=lambda download_id, _path: app.update_download(
-                    download_id,
-                    {"status": "done", "icloud_synced": True},
-                ),
-            ) as upload:
-                app.download_video("test-download", "https://example.com/video")
+                "app.subprocess.run",
+                return_value=CompletedProcess([], 0, "120.0\n", ""),
+            ):
+                with patch(
+                    "app.compress_video",
+                    side_effect=lambda _path, callback: callback(100) or False,
+                ) as compress:
+                    with patch(
+                        "app.upload_to_icloud",
+                        side_effect=lambda download_id, _path: app.update_download(
+                            download_id,
+                            {"status": "done", "icloud_synced": True},
+                        ),
+                    ) as upload:
+                        app.download_video("test-download", "https://example.com/video")
 
         saved = app.read_downloads()[0]
         self.assertEqual(saved["status"], "done")
         self.assertEqual(saved["file"], "test.mp4")
-        upload.assert_called_once_with("test-download", str(video))
+        self.assertEqual(saved["duration_seconds"], 120)
+        upload.assert_called_once_with("test-download", video)
+        compress.assert_called_once()
         self.assertTrue(video.is_file())
+        command = popen.call_args.args[0]
+        self.assertIn("--fragment-retries", command)
+        self.assertIn("--abort-on-unavailable-fragments", command)
+        self.assertIn("--force-overwrites", command)
+        self.assertIn("--no-part", command)
+        self.assertIn("--embed-metadata", command)
+        self.assertNotIn("--no-overwrites", command)
+
+    def test_compression_uses_reiseserver_ffmpeg_settings(self):
+        video = self.media_directory / "clip.mp4"
+        video.write_bytes(b"x" * 100)
+
+        class FakeProcess:
+            stdout = iter(["out_time_ms=60000000\n"])
+            returncode = 0
+
+            def wait(self, timeout=None):
+                return self.returncode
+
+        def fake_popen(command, **_kwargs):
+            Path(command[-1]).write_bytes(b"compressed")
+            return FakeProcess()
+
+        progress = []
+        with patch("app.probe_video_duration", return_value=120):
+            with patch("app.subprocess.Popen", side_effect=fake_popen) as popen:
+                compressed = app.compress_video(video, progress.append)
+
+        command = popen.call_args.args[0]
+        self.assertTrue(compressed)
+        self.assertEqual(video.read_bytes(), b"compressed")
+        self.assertEqual(progress, [50.0, 100])
+        self.assertEqual(command[command.index("-preset") + 1], "veryfast")
+        self.assertEqual(command[command.index("-crf") + 1], "28")
+        self.assertEqual(command[command.index("-b:a") + 1], "96k")
+        self.assertIn("+faststart", command)
+
+    def test_worker_rejects_video_that_is_much_shorter_than_source(self):
+        app.write_downloads([{"id": "short-video", "status": "queued"}])
+
+        class FakeProcess:
+            returncode = 0
+
+            def __init__(self):
+                self.stdout = iter([
+                    "[download] VIDEOSERVER_TITLE=Episode\n",
+                    "[download] VIDEOSERVER_DURATION=2700.0\n",
+                    "[download] VIDEOSERVER_PROGRESS=100.0%|100|100|100|20|0\n",
+                ])
+
+            def wait(self, timeout=None):
+                return self.returncode
+
+            def poll(self):
+                return self.returncode
+
+        def fake_popen(command, **_kwargs):
+            output_directory = Path(command[command.index("--output") + 1]).parent
+            output_directory.mkdir(parents=True, exist_ok=True)
+            (output_directory / "episode.mp4").write_bytes(b"short clip")
+            return FakeProcess()
+
+        with patch("app.subprocess.Popen", side_effect=fake_popen):
+            with patch(
+                "app.subprocess.run",
+                return_value=CompletedProcess([], 0, "3.0\n", ""),
+            ):
+                with patch("app.compress_video") as compress:
+                    with patch("app.upload_to_icloud") as upload:
+                        app.download_video("short-video", "https://example.com/episode")
+
+        saved = app.read_downloads()[0]
+        self.assertEqual(saved["status"], "error")
+        self.assertIn("deutlich kürzer", saved["message"])
+        self.assertFalse(any(self.media_directory.glob("*.mp4")))
+        compress.assert_not_called()
+        upload.assert_not_called()
 
     def test_icloud_auth_completes_two_factor(self):
         def fake_rc(endpoint, payload):
@@ -278,6 +382,7 @@ class VideoServerTests(unittest.TestCase):
 
         self.assertEqual(app.read_downloads()[0]["status"], "done")
         self.assertTrue(app.read_downloads()[0]["icloud_synced"])
+        self.assertTrue(app.read_downloads()[0]["icloud_uploaded_at"])
         self.assertEqual(run.call_args.args[0][3], "icloud:Video Server/clip.mp4")
 
         app.update_download("test-upload", {"status": "uploading", "icloud_synced": False})
@@ -298,6 +403,61 @@ class VideoServerTests(unittest.TestCase):
         self.assertEqual(download_response.status_code, 200)
         self.assertIn("attachment", download_response.headers["Content-Disposition"])
         download_response.close()
+
+    def test_video_play_updates_last_viewed_timestamp(self):
+        video = self.media_directory / "clip.mp4"
+        video.write_bytes(b"mp4 content")
+        app.write_downloads([{"id": "clip-download", "file": "clip.mp4"}])
+
+        response = self.client.post("/api/media/clip.mp4/viewed")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(app.read_downloads()[0]["last_viewed_at"])
+
+    def test_cache_rotation_removes_oldest_confirmed_icloud_copy(self):
+        oldest = self.media_directory / "oldest.mp4"
+        newest = self.media_directory / "newest.mp4"
+        oldest.write_bytes(b"x" * 4)
+        newest.write_bytes(b"x" * 4)
+        staging = self.media_directory / ".staging" / "active"
+        staging.mkdir(parents=True)
+        (staging / "partial.download").write_bytes(b"x" * 3)
+        app.write_downloads([
+            {
+                "id": "oldest",
+                "file": "oldest.mp4",
+                "icloud_synced": True,
+                "last_viewed_at": "2099-01-01T00:00:00+00:00",
+            },
+            {
+                "id": "newest",
+                "file": "newest.mp4",
+                "icloud_synced": True,
+                "last_viewed_at": "2100-01-01T00:00:00+00:00",
+            },
+        ])
+
+        with patch.object(app, "MAX_LOCAL_STORAGE_BYTES", 10):
+            has_capacity = app.ensure_local_media_capacity()
+
+        self.assertTrue(has_capacity)
+        self.assertFalse(oldest.exists())
+        self.assertTrue(newest.exists())
+        records = app.read_downloads()
+        self.assertTrue(records[0]["local_removed_at"])
+        self.assertNotIn("local_removed_at", records[1])
+
+    def test_startup_removes_abandoned_staging_files(self):
+        staging = self.media_directory / ".staging" / "abandoned"
+        staging.mkdir(parents=True)
+        partial = staging / "unfinished.mp4.part"
+        partial.write_bytes(b"partial")
+        app.write_downloads([{"id": "stopped", "status": "downloading"}])
+
+        app.recover_interrupted_downloads()
+
+        self.assertFalse(partial.exists())
+        self.assertEqual(app.read_downloads()[0]["status"], "error")
 
     def test_ingress_path_is_used_for_browser_assets(self):
         response = self.client.get("/", headers={"X-Ingress-Path": "/api/hassio_ingress/token"})

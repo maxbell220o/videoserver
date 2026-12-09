@@ -63,10 +63,21 @@ frühere Image-Angabe `1.72.1` gab es im Docker Hub nicht.
 Beim ersten Öffnen im Add-on die Apple-ID und das Apple-Passwort eingeben und
 den Bestätigungscode von Apple bestätigen. Neue MP4s werden im Ordner
 `Video Server` in iCloud Drive gespeichert. Für die Wiedergabe bleibt eine
-lokale Kopie unter `/media/mediaserver`. Auf dem Raspberry Pi ist der gesamte
-lokale Videospeicher auf 5 GB begrenzt; wenn er voll ist, muss dort erst ein
-Video gelöscht werden. Das Add-on setzt keine zusätzliche Grenze für iCloud
-Drive. Der verfügbare Cloud-Speicher richtet sich nach dem Apple-Abo.
+lokale Kopie unter `/media/mediaserver`. Der lokale Videospeicher ist auf 5 GB
+begrenzt. Wenn zusätzlicher Platz benötigt wird, entfernt das Add-on zuerst das
+am längsten nicht angesehene Video, aber nur, wenn der erfolgreiche iCloud-
+Upload bestätigt wurde. Nicht synchronisierte Videos werden nie automatisch
+gelöscht. Falls keine sichere iCloud-Kopie genug Platz freigibt, schlägt der
+Download mit einer Fehlermeldung fehl. Ein aus dem lokalen Cache entferntes
+Video kann durch erneute Eingabe seiner URL wieder heruntergeladen werden.
+Unvollständige Downloads werden vor der Prüfung nicht in der Mediathek
+angezeigt. yt-dlp wiederholt Segment-Downloads und bricht ab, wenn Segmente
+nicht verfügbar sind. Die fertige Datei wird mit `ffprobe` geprüft; stark
+verkürzte Videos werden nicht in iCloud hochgeladen. Anschließend wird das MP4
+wie im ReiseServer mit FFmpeg (H.264, CRF 28, AAC 96 kbit/s) komprimiert, sofern
+die komprimierte Datei kleiner ist. Diese verlustbehaftete Komprimierung kann
+die Bildqualität reduzieren. Das Add-on setzt keine zusätzliche Grenze für
+iCloud Drive. Der verfügbare Cloud-Speicher richtet sich nach dem Apple-Abo.
 
 Die iCloud-Anmeldung läuft direkt auf Home Assistant. Rclones iCloud-Backend
 ist experimentell; möglicherweise wird nach etwa 30 Tagen eine erneute

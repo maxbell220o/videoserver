@@ -2,16 +2,20 @@
 import hmac
 import json
 import logging
+import math
 import mimetypes
 import os
 import re
 import secrets
+import shutil
 import socket
 import subprocess
+import sys
 import threading
 import time
 import traceback
 import uuid
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from functools import wraps
@@ -20,7 +24,6 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 from urllib.parse import urlparse, urlsplit, urlunsplit
 
-import yt_dlp
 from flask import Flask, jsonify, redirect, render_template, request, send_from_directory, session
 from waitress import serve
 
@@ -102,20 +105,6 @@ def redact_log_text(value):
     return SENSITIVE_VALUE_PATTERN.sub(r"\1\2[redacted]", text)
 
 
-class YtDlpLogger:
-    def __init__(self, download_id):
-        self.download_id = download_id
-
-    def debug(self, message):
-        app.logger.info("yt-dlp[%s] %s", self.download_id, redact_log_text(message))
-
-    def warning(self, message):
-        app.logger.warning("yt-dlp[%s] %s", self.download_id, redact_log_text(message))
-
-    def error(self, message):
-        app.logger.error("yt-dlp[%s] %s", self.download_id, redact_log_text(message))
-
-
 def ingress_base_path():
     return request.headers.get("X-Ingress-Path", "").rstrip("/")
 
@@ -179,11 +168,174 @@ def write_downloads(items):
 
 
 def local_media_size_bytes():
-    return sum(
+    media_size = sum(
         path.stat().st_size
         for path in MEDIA_DIR.iterdir()
         if path.is_file() and path.suffix.lower() in VIDEO_EXTENSIONS
     )
+    return media_size + directory_size_bytes(MEDIA_DIR / ".staging")
+
+
+def directory_size_bytes(directory):
+    if not directory.is_dir():
+        return 0
+    return sum(path.stat().st_size for path in directory.rglob("*") if path.is_file())
+
+
+def parse_timestamp(value):
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.timestamp()
+
+
+def media_activity_timestamp(path, downloads):
+    activity = path.stat().st_mtime
+    for item in downloads:
+        if item.get("file") != path.name:
+            continue
+        for field in ("icloud_uploaded_at", "last_viewed_at"):
+            timestamp = parse_timestamp(item.get(field))
+            if timestamp is not None:
+                activity = max(activity, timestamp)
+    return activity
+
+
+def ensure_local_media_capacity():
+    skipped = set()
+    with DOWNLOADS_LOCK:
+        while local_media_size_bytes() > MAX_LOCAL_STORAGE_BYTES:
+            downloads = read_downloads()
+            candidates = []
+            for path in MEDIA_DIR.iterdir():
+                if (
+                    not path.is_file()
+                    or path.suffix.lower() not in VIDEO_EXTENSIONS
+                    or path.name in skipped
+                ):
+                    continue
+                records = [
+                    item for item in downloads
+                    if item.get("file") == path.name and item.get("icloud_synced") is True
+                ]
+                if records:
+                    candidates.append((media_activity_timestamp(path, records), path, records))
+            if not candidates:
+                return False
+
+            _, oldest_path, matching_records = min(candidates, key=lambda entry: entry[0])
+            try:
+                oldest_path.unlink()
+            except OSError:
+                app.logger.exception(
+                    "Die lokale Videokopie %s konnte nicht für Speicherplatz entfernt werden.",
+                    oldest_path.name,
+                )
+                skipped.add(oldest_path.name)
+                continue
+
+            removed_at = now()
+            for item in matching_records:
+                item["local_removed_at"] = removed_at
+            write_downloads(downloads)
+            app.logger.info(
+                "Lokale Cache-Kopie %s entfernt; die iCloud-Kopie bleibt erhalten.",
+                oldest_path.name,
+            )
+    return True
+
+
+def probe_video_duration(filepath):
+    result = subprocess.run(
+        [
+            "ffprobe", "-v", "error",
+            "-show_entries", "format=duration",
+            "-of", "default=noprint_wrappers=1:nokey=1",
+            str(filepath),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    if result.returncode != 0:
+        detail = redact_log_text((result.stderr or result.stdout or "").strip())
+        raise RuntimeError(f"ffprobe konnte das Video nicht prüfen: {detail[-300:]}")
+    try:
+        duration = float(result.stdout.strip())
+    except ValueError as exc:
+        raise RuntimeError("ffprobe konnte keine Videodauer ermitteln.") from exc
+    if not math.isfinite(duration) or duration <= 0:
+        raise RuntimeError("Die fertige Videodatei hat keine gültige Laufzeit.")
+    return duration
+
+
+def validate_video_duration(expected_duration, actual_duration):
+    if (
+        expected_duration is not None
+        and expected_duration >= 60
+        and actual_duration < expected_duration * 0.9
+        and expected_duration - actual_duration > 30
+    ):
+        raise RuntimeError(
+            "Die heruntergeladene Datei ist deutlich kürzer als die Quelle "
+            f"({actual_duration:.0f} statt {expected_duration:.0f} Sekunden)."
+        )
+
+
+def compress_video(filepath, progress_callback=None):
+    if filepath.suffix.lower() != ".mp4":
+        return False
+    temporary = filepath.with_name(f".{filepath.stem}.compressed.mp4")
+    try:
+        duration = probe_video_duration(filepath)
+        process = subprocess.Popen(
+            [
+                "ffmpeg", "-nostdin", "-y", "-i", str(filepath),
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "28",
+                "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart",
+                "-progress", "pipe:1", "-nostats", str(temporary),
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            bufsize=1,
+        )
+        started_at = time.monotonic()
+        last_progress = -1
+        for line in process.stdout or []:
+            if line.startswith("out_time_ms=") and duration > 0:
+                try:
+                    progress = min(
+                        100,
+                        max(0, round(float(line.split("=", 1)[1]) / 1_000_000 / duration * 100, 1)),
+                    )
+                    if progress != last_progress and progress_callback:
+                        progress_callback(progress)
+                        last_progress = progress
+                except ValueError:
+                    pass
+            if time.monotonic() - started_at > 900:
+                process.kill()
+                break
+        process.wait(timeout=30)
+        if (
+            process.returncode != 0
+            or not temporary.exists()
+            or temporary.stat().st_size >= filepath.stat().st_size
+        ):
+            return False
+        if progress_callback:
+            progress_callback(100)
+        os.replace(temporary, filepath)
+        return True
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def update_download(download_id, changes):
@@ -415,6 +567,7 @@ def upload_to_icloud(download_id, filepath):
     update_download(download_id, {
         "status": "done",
         "icloud_synced": True,
+        "icloud_uploaded_at": now(),
         "message": "In iCloud Drive gespeichert und in der Mediathek verfügbar.",
     })
 
@@ -432,123 +585,197 @@ def validate_video_url(value):
     return url
 
 
+def parse_ytdlp_progress(line):
+    marker = "VIDEOSERVER_PROGRESS="
+    if marker not in line:
+        return None
+    fields = line.split(marker, 1)[1].strip().split("|")
+    if len(fields) != 6:
+        return None
+
+    def number(value):
+        try:
+            parsed = float(value)
+        except (TypeError, ValueError):
+            return None
+        return parsed if math.isfinite(parsed) else None
+
+    percent = number(fields[0].strip().rstrip("%"))
+    downloaded = number(fields[1])
+    total = number(fields[2]) or number(fields[3])
+    speed = number(fields[4])
+    eta = number(fields[5])
+    return {
+        "progress": round(min(100, max(0, percent)), 1) if percent is not None else 0,
+        "downloaded_bytes": int(downloaded) if downloaded is not None else 0,
+        "total_bytes": int(total) if total is not None else 0,
+        "speed_bytes_per_second": speed or 0,
+        "eta_seconds": int(eta) if eta is not None else None,
+    }
+
+
 def download_video(download_id, url):
     app.logger.info(
         "Video-Download %s gestartet: %s",
         download_id,
         redact_log_text(url),
     )
-    update_download(download_id, {"status": "downloading", "message": "Download wird vorbereitet."})
-    used_bytes = local_media_size_bytes()
-    available_bytes = MAX_LOCAL_STORAGE_BYTES - used_bytes
-    if available_bytes <= 0:
-        message = (
-            "Der lokale Videospeicher auf dem Raspberry Pi ist voll (5 GB). "
-            "Lösche dort ein Video, bevor du ein weiteres herunterlädst."
-        )
-        update_download(download_id, {
-            "status": "error",
-            "icloud_synced": False,
-            "message": message,
-        })
-        return
-    existing_media_paths = {
-        path.resolve()
-        for path in MEDIA_DIR.iterdir()
-        if path.is_file() and path.suffix.lower() in VIDEO_EXTENSIONS
-    }
-    last_progress_log_at = [0.0]
-
-    def report_progress(info):
-        if info.get("status") == "downloading":
-            total = info.get("total_bytes") or info.get("total_bytes_estimate") or 0
-            downloaded = info.get("downloaded_bytes") or 0
-            if downloaded > available_bytes:
-                raise yt_dlp.utils.DownloadError(
-                    "Das Video passt nicht in den noch verfügbaren lokalen Speicher "
-                    "auf dem Raspberry Pi (insgesamt maximal 5 GB)."
-                )
-            progress = round(min(100, downloaded * 100 / total), 1) if total else 0
-            update_download(download_id, {
-                "progress": progress,
-                "downloaded_bytes": downloaded,
-                "total_bytes": total,
-                "speed_bytes_per_second": info.get("speed") or 0,
-                "eta_seconds": info.get("eta"),
-                "title": (info.get("info_dict") or {}).get("title") or info.get("filename", ""),
-                "message": "Video wird heruntergeladen.",
-            })
-            current_time = time.monotonic()
-            if current_time - last_progress_log_at[0] >= 10 or (total and downloaded >= total):
-                last_progress_log_at[0] = current_time
-                app.logger.info(
-                    "Download %s Fortschritt: %s/%s Bytes, %.1f%%, Geschwindigkeit %s B/s, "
-                    "Restzeit %s Sekunden, Fragment %s/%s",
-                    download_id,
-                    downloaded,
-                    total or "unbekannt",
-                    progress,
-                    info.get("speed") or 0,
-                    info.get("eta") if info.get("eta") is not None else "unbekannt",
-                    info.get("fragment_index") or "unbekannt",
-                    info.get("fragment_count") or "unbekannt",
-                )
-        elif info.get("status") == "finished":
-            app.logger.info("Download %s: Video-Stream vollständig empfangen.", download_id)
-            update_download(download_id, {
-                "progress": 100,
-                "message": "Download abgeschlossen, MP4 wird vorbereitet.",
-            })
-
-    options = {
-        "format": "best[ext=mp4]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best",
-        "merge_output_format": "mp4",
-        "recodevideo": "mp4",
-        "noplaylist": True,
-        "windowsfilenames": True,
-        "restrictfilenames": True,
-        "max_filesize": available_bytes,
-        "overwrites": False,
-        "outtmpl": str(MEDIA_DIR / "%(title).180B [%(id)s].%(ext)s"),
-        "progress_hooks": [report_progress],
-        "logger": YtDlpLogger(download_id),
-        "verbose": True,
-        "quiet": True,
-        "no_warnings": False,
-    }
-
+    staging_directory = MEDIA_DIR / ".staging" / download_id
+    process = None
     try:
-        with yt_dlp.YoutubeDL(options) as downloader:
-            info = downloader.extract_info(url, download=True)
-            if not info:
-                raise RuntimeError("yt-dlp hat keine Videodaten zurückgegeben.")
-            filepath = info.get("filepath")
-            if not filepath:
-                filepath = downloader.prepare_filename(info)
-                if Path(filepath).suffix.lower() != ".mp4":
-                    filepath = str(Path(filepath).with_suffix(".mp4"))
-        if not Path(filepath).is_file():
-            raise FileNotFoundError("Die fertige MP4-Datei wurde nicht gefunden.")
-        if local_media_size_bytes() > MAX_LOCAL_STORAGE_BYTES:
-            app.logger.error("Der lokale Videospeicher hat die Grenze von 5 GB überschritten.")
-            output_path = Path(filepath)
-            if output_path.resolve() not in existing_media_paths:
-                try:
-                    output_path.unlink()
-                except OSError:
-                    app.logger.exception("Die zu große lokale Videodatei konnte nicht entfernt werden.")
+        update_download(download_id, {
+            "status": "downloading",
+            "message": "Download wird vorbereitet.",
+        })
+        MEDIA_DIR.mkdir(parents=True, exist_ok=True)
+        staging_directory.mkdir(parents=True, exist_ok=True)
+        if not ensure_local_media_capacity():
             raise RuntimeError(
-                "Das fertige Video überschreitet die lokale Speichergrenze von 5 GB "
-                "auf dem Raspberry Pi."
+                "Nicht genügend lokaler Speicher. Es dürfen nur Videos mit bestätigter "
+                "iCloud-Kopie automatisch entfernt werden; diese reichen nicht aus."
             )
+
+        output_template = str(staging_directory / "%(title)s.%(ext)s")
+        command = [
+            sys.executable, "-m", "yt_dlp",
+            "--no-playlist",
+            "--force-overwrites",
+            "--no-continue",
+            "--no-part",
+            "--restrict-filenames",
+            "--format", "best[ext=mp4]/bestvideo+bestaudio/best",
+            "--merge-output-format", "mp4",
+            "--recode-video", "mp4",
+            "--embed-metadata",
+            "--postprocessor-args", "Merger+ffmpeg:-movflags +faststart",
+            "--postprocessor-args", "VideoConvertor+ffmpeg:-movflags +faststart",
+            "--retries", "10",
+            "--fragment-retries", "10",
+            "--abort-on-unavailable-fragments",
+            "--socket-timeout", "30",
+            "--newline",
+            "--progress",
+            "--progress-delta", "1",
+            "--no-color",
+            "--verbose",
+            "--no-simulate",
+            "--progress-template",
+            "download:VIDEOSERVER_PROGRESS=%(progress._percent_str)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s",
+            "--print", "before_dl:VIDEOSERVER_TITLE=%(title)s",
+            "--print", "before_dl:VIDEOSERVER_DURATION=%(duration)s",
+            "--output", output_template,
+            url,
+        ]
+        process = subprocess.Popen(
+            command,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+        )
+        output_lines = deque(maxlen=60)
+        metadata = {"title": "", "duration": None}
+        capacity_error = None
+
+        for line in process.stdout or []:
+            line = line.rstrip()
+            safe_line = redact_log_text(line)
+            output_lines.append(safe_line)
+            app.logger.info("yt-dlp[%s] %s", download_id, safe_line)
+
+            if "VIDEOSERVER_TITLE=" in line:
+                metadata["title"] = line.split("VIDEOSERVER_TITLE=", 1)[1].strip()
+            elif "VIDEOSERVER_DURATION=" in line:
+                try:
+                    duration_value = line.split("VIDEOSERVER_DURATION=", 1)[1].strip()
+                    metadata["duration"] = float(duration_value)
+                except ValueError:
+                    metadata["duration"] = None
+
+            progress = parse_ytdlp_progress(line)
+            if progress is not None:
+                update_download(download_id, {
+                    **progress,
+                    "title": metadata["title"] or "",
+                    "message": "Video wird heruntergeladen.",
+                })
+                if not ensure_local_media_capacity():
+                    capacity_error = (
+                        "Nicht genügend lokaler Speicher. Nicht synchronisierte Videos "
+                        "wurden geschützt; entfernbare iCloud-Kopien reichen nicht aus."
+                    )
+                    process.terminate()
+                    break
+
+        try:
+            return_code = process.wait(timeout=30 if capacity_error else 1800)
+        except subprocess.TimeoutExpired as exc:
+            process.kill()
+            process.wait(timeout=30)
+            raise RuntimeError("Der Video-Download hat das Zeitlimit überschritten.") from exc
+
+        if capacity_error:
+            raise RuntimeError(capacity_error)
+        if return_code != 0:
+            details = [
+                line for line in output_lines
+                if "VIDEOSERVER_PROGRESS=" not in line
+            ]
+            detail = "\n".join(details[-8:]).strip()
+            raise RuntimeError(
+                redact_log_text(detail)[-1000:]
+                or f"yt-dlp wurde mit Fehlercode {return_code} beendet."
+            )
+
+        video_files = [
+            path for path in staging_directory.iterdir()
+            if path.is_file() and path.suffix.lower() in VIDEO_EXTENSIONS
+        ]
+        if len(video_files) != 1:
+            raise RuntimeError(
+                "yt-dlp hat keine eindeutige fertige MP4-Datei erzeugt."
+            )
+        staged_video = video_files[0]
+        if not ensure_local_media_capacity():
+            raise RuntimeError(
+                "Nicht genügend lokaler Speicher für das fertige Video. "
+                "Nicht synchronisierte Dateien wurden nicht gelöscht."
+            )
+        actual_duration = probe_video_duration(staged_video)
+        validate_video_duration(metadata["duration"], actual_duration)
+        update_download(download_id, {
+            "status": "compressing",
+            "compression_progress": 0,
+            "message": "Download abgeschlossen. Video wird wie im ReiseServer komprimiert.",
+        })
+
+        def report_compression(progress):
+            update_download(download_id, {
+                "compression_progress": progress,
+                "message": f"Komprimierung: {progress:.1f} %",
+            })
+
+        compressed = compress_video(staged_video, report_compression)
+        if compressed:
+            app.logger.info("Download %s: Video mit FFmpeg komprimiert.", download_id)
+        actual_duration = probe_video_duration(staged_video)
+        validate_video_duration(metadata["duration"], actual_duration)
+
+        target = MEDIA_DIR / staged_video.name
+        if target.exists():
+            raise FileExistsError(f"Die lokale Videodatei {target.name} existiert bereits.")
+        staged_video.replace(target)
         update_download(download_id, {
             "status": "uploading",
             "progress": 100,
-            "title": info.get("title") or Path(filepath).stem,
-            "file": Path(filepath).name,
+            "title": metadata["title"] or target.stem,
+            "file": target.name,
+            "duration_seconds": round(actual_duration),
             "message": "Video fertig. Wird jetzt in iCloud Drive gespeichert.",
         })
-        upload_to_icloud(download_id, filepath)
+        upload_to_icloud(download_id, target)
     except Exception as exc:
         app.logger.error(
             "Video-Download %s fehlgeschlagen: %s\n%s",
@@ -564,9 +791,40 @@ def download_video(download_id, url):
             "icloud_synced": False,
             "message": message,
         })
+    finally:
+        if process is not None and process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=30)
+        if staging_directory.exists():
+            try:
+                shutil.rmtree(staging_directory)
+            except OSError:
+                app.logger.exception(
+                    "Temporäre Dateien für Download %s konnten nicht entfernt werden.",
+                    download_id,
+                )
+
+
+def cleanup_staging_files():
+    staging_root = MEDIA_DIR / ".staging"
+    if not staging_root.is_dir():
+        return
+    for path in staging_root.iterdir():
+        try:
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path)
+            else:
+                path.unlink()
+        except OSError:
+            app.logger.exception("Unvollständige temporäre Videodatei konnte nicht entfernt werden: %s", path)
 
 
 def recover_interrupted_downloads():
+    cleanup_staging_files()
     items = read_downloads()
     changed = False
     for item in items:
@@ -607,6 +865,26 @@ def list_media():
                 ),
             })
     return sorted(media, key=lambda item: item["updated_at"], reverse=True)
+
+
+def record_media_viewed(filename):
+    target = (MEDIA_DIR / filename).resolve()
+    if (
+        target.parent != MEDIA_DIR.resolve()
+        or target.suffix.lower() not in VIDEO_EXTENSIONS
+        or not target.is_file()
+    ):
+        return False
+    with DOWNLOADS_LOCK:
+        downloads = read_downloads()
+        matches = [item for item in downloads if item.get("file") == target.name]
+        if not matches:
+            return False
+        viewed_at = now()
+        for item in matches:
+            item["last_viewed_at"] = viewed_at
+        write_downloads(downloads)
+    return True
 
 
 @app.get("/")
@@ -685,13 +963,6 @@ def api_download():
     url = validate_video_url(payload.get("url") if isinstance(payload, dict) else None)
     if not url:
         return jsonify({"ok": False, "error": "Bitte eine gültige Video-URL mit http:// oder https:// eingeben."}), 400
-    if local_media_size_bytes() >= MAX_LOCAL_STORAGE_BYTES:
-        return jsonify({
-            "ok": False,
-            "error": "Der lokale Videospeicher auf dem Raspberry Pi ist voll (5 GB). "
-            "Lösche dort ein Video, bevor du ein weiteres herunterlädst.",
-        }), 507
-
     item = {
         "id": uuid.uuid4().hex,
         "url": url,
@@ -708,6 +979,13 @@ def api_download():
     write_downloads(items)
     DOWNLOAD_EXECUTOR.submit(download_video, item["id"], url)
     return jsonify({"ok": True, "download": item}), 202
+
+
+@app.post("/api/media/<path:filename>/viewed")
+def api_media_viewed(filename):
+    if not record_media_viewed(filename):
+        return jsonify({"ok": False, "error": "Das Video wurde nicht gefunden."}), 404
+    return jsonify({"ok": True})
 
 
 @app.post("/api/icloud/setup")

@@ -39,6 +39,17 @@ function renderMedia(items) {
       video.controls = true;
       video.preload = 'metadata';
       video.src = apiUrl(`media/${encodeURIComponent(item.name)}`);
+      video.addEventListener('play', async () => {
+        try {
+          const response = await fetch(
+            apiUrl(`api/media/${encodeURIComponent(item.name)}/viewed`),
+            {method: 'POST'},
+          );
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        } catch (error) {
+          console.error('Video-Nutzung konnte nicht gespeichert werden:', error);
+        }
+      });
       const title = makeElement('h3', 'media-title');
       const details = makeElement('p', 'media-details');
       const link = makeElement('a', 'download-link', 'MP4 herunterladen');

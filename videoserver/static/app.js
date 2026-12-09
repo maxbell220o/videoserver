@@ -12,11 +12,15 @@ function makeElement(tag, className, text) {
 }
 
 function renderMedia(items) {
-  document.getElementById('media-count').textContent = items.length
-    ? `${items.length} ${items.length === 1 ? 'Video' : 'Videos'}`
+  const query = document.getElementById('media-search')?.value.toLowerCase().trim() || '';
+  const visibleItems = items.filter((item) =>
+    `${item.title || ''} ${item.name || ''}`.toLowerCase().includes(query)
+  );
+  document.getElementById('media-count').textContent = visibleItems.length
+    ? `${visibleItems.length} ${visibleItems.length === 1 ? 'Video' : 'Videos'}`
     : '';
 
-  const mediaNames = new Set(items.map((item) => item.name));
+  const mediaNames = new Set(visibleItems.map((item) => item.name));
   for (const [name, card] of mediaCards) {
     if (!mediaNames.has(name)) {
       card.element.remove();
@@ -24,21 +28,25 @@ function renderMedia(items) {
     }
   }
 
-  if (!items.length) {
-    mediaList.replaceChildren(makeElement('p', 'empty-state', 'In deiner Mediathek sind noch keine Videos.'));
+  if (!visibleItems.length) {
+    mediaList.replaceChildren(makeElement(
+      'p',
+      'empty-state',
+      query ? 'Keine passenden Videos gefunden.' : 'In deiner Mediathek sind noch keine Videos.',
+    ));
     return;
   }
 
   const emptyState = mediaList.querySelector('.empty-state');
   if (emptyState) emptyState.remove();
-  for (const item of [...items].reverse()) {
+  for (const item of visibleItems) {
     let card = mediaCards.get(item.name);
     if (!card) {
       const element = makeElement('article', 'media-card');
       const video = makeElement('video', 'video-player');
       video.controls = true;
       video.preload = 'metadata';
-      video.src = apiUrl(`media/${encodeURIComponent(item.name)}`);
+      video.hidden = true;
       video.addEventListener('play', async () => {
         try {
           const response = await fetch(
@@ -52,18 +60,45 @@ function renderMedia(items) {
       });
       const title = makeElement('h3', 'media-title');
       const details = makeElement('p', 'media-details');
+      const actions = makeElement('div', 'media-actions');
+      const restoreButton = makeElement('button', 'restore-link', 'Vom Pi laden');
+      restoreButton.type = 'button';
+      restoreButton.addEventListener('click', () => {
+        restoreButton.disabled = true;
+        restoreButton.textContent = 'Wird zurückgeladen …';
+        video.hidden = false;
+        restoreButton.hidden = true;
+        video.src = apiUrl(`media/${encodeURIComponent(item.name)}`);
+        video.load();
+        video.play().catch(() => {});
+      });
       const link = makeElement('a', 'download-link', 'MP4 herunterladen');
       link.href = `${apiUrl(`media/${encodeURIComponent(item.name)}`)}?download=1`;
       link.download = item.name;
-      element.append(video, title, details, link);
-      card = {element, title, details};
+      actions.append(link);
+      element.append(video, title, details, restoreButton, actions);
+      card = {element, title, details, video, restoreButton, link};
       mediaCards.set(item.name, card);
       mediaList.insertBefore(element, mediaList.firstChild);
     }
-    const cloudStatus = item.icloud_synced ? ' · In iCloud Drive' : ' · Nur lokal';
+    const cloudStatus = item.icloud_synced
+      ? (item.local_available ? ' · Lokal und in iCloud Drive' : ' · Nur in iCloud Drive')
+      : ' · Nur lokal';
     card.title.textContent = item.title;
     card.details.textContent =
       `${formatBytes(item.size)} · ${formatDate(item.updated_at)}${cloudStatus}`;
+    card.restoreButton.hidden = item.local_available;
+    if (!item.local_available) {
+      card.video.hidden = true;
+      card.link.classList.add('muted-link');
+    } else {
+      card.restoreButton.hidden = true;
+      card.link.classList.remove('muted-link');
+      if (!card.video.src) {
+        card.video.hidden = false;
+        card.video.src = apiUrl(`media/${encodeURIComponent(item.name)}`);
+      }
+    }
   }
 }
 
@@ -104,3 +139,4 @@ async function refresh() {
 
 refresh();
 window.setInterval(refresh, 5000);
+document.getElementById('media-search')?.addEventListener('input', () => refresh());

@@ -1,7 +1,7 @@
 name: "Video Server"
 slug: "videoserver"
 description: "Videos per URL herunterladen, ansehen und als MP4 speichern."
-version: "0.2.11"
+version: "0.2.12"
 arch:
   - amd64
   - aarch64

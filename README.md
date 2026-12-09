@@ -70,6 +70,10 @@ den Bestätigungscode von Apple bestätigen. Neue MP4s werden im Ordner
 `Video Server` in iCloud Drive gespeichert. Für die Wiedergabe bleibt eine
 lokale Kopie unter `/media/mediaserver`. Der lokale Videospeicher ist auf 5 GB
 begrenzt. Wenn zusätzlicher Platz benötigt wird, entfernt das Add-on zuerst das
+Die Mediathek behält alle erfolgreich heruntergeladenen Titel in der Liste,
+auch wenn ihre lokale Cache-Kopie entfernt wurde. Beim Abspielen oder
+Herunterladen wird eine solche iCloud-Kopie automatisch zurück auf den
+Raspberry Pi geladen. Wenn zusätzlicher Platz benötigt wird, entfernt das Add-on zuerst das
 am längsten nicht angesehene Video, aber nur, wenn der erfolgreiche iCloud-
 Upload bestätigt wurde. Nicht synchronisierte Videos werden nie automatisch
 gelöscht. Falls keine sichere iCloud-Kopie genug Platz freigibt, schlägt der

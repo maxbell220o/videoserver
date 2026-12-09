@@ -772,6 +772,7 @@ def download_video(download_id, url):
             "progress": 100,
             "title": metadata["title"] or target.stem,
             "file": target.name,
+            "size": target.stat().st_size,
             "duration_seconds": round(actual_duration),
             "message": "Video fertig. Wird jetzt in iCloud Drive gespeichert.",
         })
@@ -851,19 +852,61 @@ def recover_interrupted_downloads():
 def list_media():
     media = []
     downloads = read_downloads()
+    entries_by_filename = {}
+
     for path in MEDIA_DIR.iterdir():
         if path.is_file() and path.suffix.lower() in VIDEO_EXTENSIONS:
             stat = path.stat()
-            media.append({
+            matching_items = [
+                item for item in downloads
+                if item.get("file") == path.name
+            ]
+            entries_by_filename[path.name] = {
                 "name": path.name,
-                "title": path.stem,
-                "size": stat.st_size,
-                "updated_at": datetime.fromtimestamp(stat.st_mtime, timezone.utc).isoformat(timespec="seconds"),
-                "icloud_synced": any(
-                    item.get("file") == path.name and item.get("icloud_synced")
-                    for item in downloads
+                "title": next(
+                    (item.get("title") for item in matching_items if item.get("title")),
+                    path.stem,
                 ),
-            })
+                "size": stat.st_size,
+                "updated_at": datetime.fromtimestamp(
+                    stat.st_mtime, timezone.utc
+                ).isoformat(timespec="seconds"),
+                "icloud_synced": any(
+                    item.get("icloud_synced") is True for item in matching_items
+                ),
+                "local_available": True,
+            }
+
+    for item in downloads:
+        filename = item.get("file")
+        if (
+            not isinstance(filename, str)
+            or Path(filename).name != filename
+            or Path(filename).suffix.lower() not in VIDEO_EXTENSIONS
+        ):
+            continue
+        if filename in entries_by_filename:
+            continue
+        if item.get("status") in {"queued", "downloading", "compressing", "deleting"}:
+            continue
+        if not item.get("icloud_synced"):
+            continue
+        entries_by_filename[filename] = {
+            "name": filename,
+            "title": item.get("title") or Path(filename).stem,
+            "size": item.get("size") or 0,
+            "updated_at": (
+                item.get("icloud_uploaded_at")
+                or item.get("updated_at")
+                or item.get("created_at")
+                or "1970-01-01T00:00:00+00:00"
+            ),
+            "icloud_synced": True,
+            "local_available": False,
+            "local_removed_at": item.get("local_removed_at"),
+        }
+
+    media = list(entries_by_filename.values())
     return sorted(media, key=lambda item: item["updated_at"], reverse=True)
 
 
@@ -885,6 +928,73 @@ def record_media_viewed(filename):
             item["last_viewed_at"] = viewed_at
         write_downloads(downloads)
     return True
+
+
+def restore_from_icloud(filename):
+    if (
+        not isinstance(filename, str)
+        or Path(filename).name != filename
+        or Path(filename).suffix.lower() not in VIDEO_EXTENSIONS
+    ):
+        raise RuntimeError("Der gespeicherte Videopfad ist ungültig.")
+
+    target = (MEDIA_DIR / filename).resolve()
+    if target.is_file():
+        return target
+    if not icloud_is_configured():
+        raise RuntimeError("Die iCloud-Kopie kann nicht geladen werden, weil iCloud nicht verbunden ist.")
+
+    with DOWNLOADS_LOCK:
+        downloads = read_downloads()
+        matching_items = [
+            item for item in downloads
+            if item.get("file") == filename and item.get("icloud_synced") is True
+        ]
+    if not matching_items:
+        raise RuntimeError("Für dieses Video ist keine bestätigte iCloud-Kopie vorhanden.")
+
+    if not ensure_local_media_capacity():
+        raise RuntimeError(
+            "Nicht genügend lokaler Speicher, um das Video zurückzuladen."
+        )
+
+    temporary = MEDIA_DIR / f".restoring-{uuid.uuid4().hex}-{filename}"
+    try:
+        result = subprocess.run(
+            [
+                RCLONE_BINARY, "copyto",
+                f"icloud:Video Server/{filename}",
+                str(temporary),
+                "--config", str(RCLONE_CONFIG_FILE),
+                "--retries", "2",
+                "--low-level-retries", "3",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=6 * 60 * 60,
+            check=False,
+        )
+        if result.returncode != 0:
+            detail = redact_log_text((result.stderr or result.stdout or "").strip())[-300:]
+            raise RuntimeError(
+                f"Die iCloud-Kopie konnte nicht zurückgeladen werden: {detail or 'Unbekannter Fehler.'}"
+            )
+        if not temporary.is_file() or temporary.stat().st_size == 0:
+            raise RuntimeError("Die iCloud-Kopie wurde als leere Datei zurückgeladen.")
+        os.replace(temporary, target)
+
+        restored_at = now()
+        with DOWNLOADS_LOCK:
+            latest = read_downloads()
+            for item in latest:
+                if item.get("file") == filename:
+                    item["local_restored_at"] = restored_at
+                    item.pop("local_removed_at", None)
+            write_downloads(latest)
+        app.logger.info("iCloud-Videokopie %s wieder auf den Pi geladen.", filename)
+        return target
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 @app.get("/")
@@ -1149,6 +1259,13 @@ def api_delete_download(download_id):
 def media_file(filename):
     if Path(filename).suffix.lower() not in VIDEO_EXTENSIONS:
         return jsonify({"error": "Nur MP4-Dateien sind verfügbar."}), 404
+    target = (MEDIA_DIR / filename).resolve()
+    if not target.is_file():
+        try:
+            restore_from_icloud(filename)
+        except RuntimeError as exc:
+            app.logger.error("Video-Rückholung für %s fehlgeschlagen: %s", filename, exc)
+            return jsonify({"error": str(exc)}), 503
     return send_from_directory(
         MEDIA_DIR,
         filename,

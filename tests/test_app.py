@@ -393,6 +393,52 @@ class VideoServerTests(unittest.TestCase):
                 app.upload_to_icloud("test-upload", video)
         self.assertEqual(app.read_downloads()[0]["status"], "error")
 
+    def test_status_lists_cloud_only_download_after_local_cache_removal(self):
+        app.write_downloads([{
+            "id": "cloud-only",
+            "file": "cloud-only.mp4",
+            "title": "Cloud Titel",
+            "status": "done",
+            "icloud_synced": True,
+            "icloud_uploaded_at": "2026-12-09T12:00:00+00:00",
+            "local_removed_at": "2026-12-09T13:00:00+00:00",
+        }])
+
+        response = self.client.get("/api/status")
+
+        self.assertEqual(response.status_code, 200)
+        item = response.get_json()["media"][0]
+        self.assertEqual(item["name"], "cloud-only.mp4")
+        self.assertEqual(item["title"], "Cloud Titel")
+        self.assertFalse(item["local_available"])
+        self.assertTrue(item["icloud_synced"])
+
+    def test_restore_from_icloud_fetches_missing_video_back_to_pi(self):
+        app.write_downloads([{
+            "id": "cloud-only",
+            "file": "cloud-only.mp4",
+            "status": "done",
+            "icloud_synced": True,
+        }])
+        self.data_directory.joinpath("rclone.conf").write_text(
+            "[icloud]\ntype = iclouddrive\n",
+            encoding="utf-8",
+        )
+
+        def fake_run(command, **_kwargs):
+            temporary = Path(command[3])
+            temporary.write_bytes(b"restored mp4")
+            return CompletedProcess(command, 0, "", "")
+
+        with patch("app.subprocess.run", side_effect=fake_run) as run:
+            target = app.restore_from_icloud("cloud-only.mp4")
+
+        self.assertTrue(target.is_file())
+        self.assertEqual(target.read_bytes(), b"restored mp4")
+        self.assertEqual(run.call_args.args[0][1:3], ["copyto", "icloud:Video Server/cloud-only.mp4"])
+        self.assertTrue(app.read_downloads()[0]["local_restored_at"])
+        self.assertNotIn("local_removed_at", app.read_downloads()[0])
+
     def test_mediathek_only_lists_mp4_and_serves_download(self):
         video = self.media_directory / "clip.mp4"
         video.write_bytes(b"mp4 content")

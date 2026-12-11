@@ -103,6 +103,8 @@ class VideoServerTests(unittest.TestCase):
 
         self.assertEqual(homepage.status_code, 200)
         self.assertIn(b"Deine Mediathek", homepage.data)
+        self.assertIn(b'id="media-home"', homepage.data)
+        self.assertIn(b'Filme und Serien', homepage.data)
         self.assertNotIn(b"download-form", homepage.data)
         self.assertNotIn("downloads", public_status.get_json())
         self.assertEqual(admin_status.status_code, 401)
@@ -224,6 +226,10 @@ class VideoServerTests(unittest.TestCase):
                 self.stdout = iter([
                     "[download] VIDEOSERVER_TITLE=Testvideo\n",
                     "[download] VIDEOSERVER_DURATION=120.0\n",
+                    "[download] VIDEOSERVER_SERIES=Beispielserie\n",
+                    "[download] VIDEOSERVER_SEASON=2\n",
+                    "[download] VIDEOSERVER_EPISODE=4\n",
+                    "[download] VIDEOSERVER_THUMBNAIL=https://example.com/poster.jpg\n",
                     "[download] VIDEOSERVER_PROGRESS=100.0%|100|100|100|20|0\n",
                 ])
 
@@ -261,6 +267,10 @@ class VideoServerTests(unittest.TestCase):
         self.assertEqual(saved["status"], "done")
         self.assertEqual(saved["file"], "test.mp4")
         self.assertEqual(saved["duration_seconds"], 120)
+        self.assertEqual(saved["series"], "Beispielserie")
+        self.assertEqual(saved["season"], "2")
+        self.assertEqual(saved["episode"], "4")
+        self.assertEqual(saved["thumbnail"], "https://example.com/poster.jpg")
         upload.assert_called_once_with("test-download", video)
         compress.assert_called_once()
         self.assertTrue(video.is_file())
@@ -412,6 +422,33 @@ class VideoServerTests(unittest.TestCase):
         self.assertEqual(item["title"], "Cloud Titel")
         self.assertFalse(item["local_available"])
         self.assertTrue(item["icloud_synced"])
+
+    def test_status_detects_episodes_and_keeps_standalone_movies(self):
+        (self.media_directory / "episode.mp4").write_bytes(b"episode")
+        (self.media_directory / "movie.mp4").write_bytes(b"movie")
+        app.write_downloads([
+            {
+                "id": "episode",
+                "file": "episode.mp4",
+                "title": "The Example Show S02E03 - The Return",
+                "status": "done",
+            },
+            {
+                "id": "movie",
+                "file": "movie.mp4",
+                "title": "A Standalone Movie",
+                "status": "done",
+            },
+        ])
+
+        response = self.client.get("/api/status")
+        media = {item["name"]: item for item in response.get_json()["media"]}
+
+        self.assertEqual(media["episode.mp4"]["series"], "The Example Show")
+        self.assertEqual(media["episode.mp4"]["season"], "02")
+        self.assertEqual(media["episode.mp4"]["episode"], "03")
+        self.assertEqual(media["movie.mp4"]["series"], "")
+        self.assertEqual(media["movie.mp4"]["title"], "A Standalone Movie")
 
     def test_restore_from_icloud_fetches_missing_video_back_to_pi(self):
         app.write_downloads([{

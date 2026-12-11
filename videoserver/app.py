@@ -614,6 +614,55 @@ def parse_ytdlp_progress(line):
     }
 
 
+def parse_episode_title(title):
+    patterns = (
+        re.compile(
+            r"^(?P<series>.+?)[ ._-]+S(?P<season>\d{1,2})E(?P<episode>\d{1,3})(?:$|[ ._-])",
+            re.IGNORECASE,
+        ),
+        re.compile(
+            r"^(?P<series>.+?)[ ._-]+(?P<season>\d{1,2})x(?P<episode>\d{1,3})(?:$|[ ._-])",
+            re.IGNORECASE,
+        ),
+        re.compile(
+            r"^(?P<series>.+?)[ ._-]+(?:staffel|season)\s*(?P<season>\d{1,2})"
+            r"[ ._-]+(?:folge|episode|ep)\s*(?P<episode>\d{1,3})(?:$|[ ._-])",
+            re.IGNORECASE,
+        ),
+    )
+    for pattern in patterns:
+        match = pattern.search(title.strip())
+        if match:
+            return {
+                "series": re.sub(r"[ ._-]+$", "", match.group("series")).replace(".", " ").strip(),
+                "season": match.group("season"),
+                "episode": match.group("episode"),
+            }
+    return {"series": "", "season": "", "episode": ""}
+
+
+def media_metadata(download, filename):
+    title = download.get("title") or Path(filename).stem
+    inferred = parse_episode_title(title)
+    series = download.get("series") or inferred["series"]
+    season = download.get("season") or inferred["season"]
+    episode = download.get("episode") or inferred["episode"]
+    if not series or not (season or episode):
+        series = ""
+        season = ""
+        episode = ""
+    return {
+        "title": title,
+        "series": series,
+        "season": season,
+        "episode": episode,
+        "thumbnail": download.get("thumbnail") or "",
+        "description": download.get("description") or "",
+        "channel": download.get("channel") or "",
+        "release_date": download.get("release_date") or "",
+    }
+
+
 def download_video(download_id, url):
     app.logger.info(
         "Video-Download %s gestartet: %s",
@@ -663,6 +712,13 @@ def download_video(download_id, url):
             "download:VIDEOSERVER_PROGRESS=%(progress._percent_str)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s",
             "--print", "before_dl:VIDEOSERVER_TITLE=%(title)s",
             "--print", "before_dl:VIDEOSERVER_DURATION=%(duration)s",
+            "--print", "before_dl:VIDEOSERVER_SERIES=%(series)s",
+            "--print", "before_dl:VIDEOSERVER_SEASON=%(season_number)s",
+            "--print", "before_dl:VIDEOSERVER_EPISODE=%(episode_number)s",
+            "--print", "before_dl:VIDEOSERVER_DESCRIPTION=%(description)s",
+            "--print", "before_dl:VIDEOSERVER_THUMBNAIL=%(thumbnail)s",
+            "--print", "before_dl:VIDEOSERVER_CHANNEL=%(channel)s",
+            "--print", "before_dl:VIDEOSERVER_RELEASE_DATE=%(release_date)s",
             "--output", output_template,
             url,
         ]
@@ -676,7 +732,17 @@ def download_video(download_id, url):
             bufsize=1,
         )
         output_lines = deque(maxlen=60)
-        metadata = {"title": "", "duration": None}
+        metadata = {
+            "title": "",
+            "duration": None,
+            "series": "",
+            "season": "",
+            "episode": "",
+            "description": "",
+            "thumbnail": "",
+            "channel": "",
+            "release_date": "",
+        }
         capacity_error = None
 
         for line in process.stdout or []:
@@ -685,8 +751,25 @@ def download_video(download_id, url):
             output_lines.append(safe_line)
             app.logger.info("yt-dlp[%s] %s", download_id, safe_line)
 
-            if "VIDEOSERVER_TITLE=" in line:
-                metadata["title"] = line.split("VIDEOSERVER_TITLE=", 1)[1].strip()
+            metadata_markers = {
+                "VIDEOSERVER_TITLE": "title",
+                "VIDEOSERVER_SERIES": "series",
+                "VIDEOSERVER_SEASON": "season",
+                "VIDEOSERVER_EPISODE": "episode",
+                "VIDEOSERVER_DESCRIPTION": "description",
+                "VIDEOSERVER_THUMBNAIL": "thumbnail",
+                "VIDEOSERVER_CHANNEL": "channel",
+                "VIDEOSERVER_RELEASE_DATE": "release_date",
+            }
+            metadata_marker = next(
+                (marker for marker in metadata_markers if f"{marker}=" in line),
+                None,
+            )
+            if metadata_marker:
+                value = line.split(f"{metadata_marker}=", 1)[1].strip()
+                metadata[metadata_markers[metadata_marker]] = (
+                    "" if value.upper() in {"NA", "N/A", "NONE"} else value
+                )
             elif "VIDEOSERVER_DURATION=" in line:
                 try:
                     duration_value = line.split("VIDEOSERVER_DURATION=", 1)[1].strip()
@@ -771,6 +854,13 @@ def download_video(download_id, url):
             "status": "uploading",
             "progress": 100,
             "title": metadata["title"] or target.stem,
+            "series": metadata["series"],
+            "season": metadata["season"],
+            "episode": metadata["episode"],
+            "description": metadata["description"],
+            "thumbnail": metadata["thumbnail"],
+            "channel": metadata["channel"],
+            "release_date": metadata["release_date"],
             "file": target.name,
             "size": target.stat().st_size,
             "duration_seconds": round(actual_duration),
@@ -863,10 +953,7 @@ def list_media():
             ]
             entries_by_filename[path.name] = {
                 "name": path.name,
-                "title": next(
-                    (item.get("title") for item in matching_items if item.get("title")),
-                    path.stem,
-                ),
+                **media_metadata(matching_items[0] if matching_items else {}, path.name),
                 "size": stat.st_size,
                 "updated_at": datetime.fromtimestamp(
                     stat.st_mtime, timezone.utc
@@ -893,7 +980,7 @@ def list_media():
             continue
         entries_by_filename[filename] = {
             "name": filename,
-            "title": item.get("title") or Path(filename).stem,
+            **media_metadata(item, filename),
             "size": item.get("size") or 0,
             "updated_at": (
                 item.get("icloud_uploaded_at")

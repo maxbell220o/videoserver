@@ -643,7 +643,11 @@ def parse_episode_title(title):
 
 def media_metadata(download, filename):
     title = download.get("title") or Path(filename).stem
-    inferred = parse_episode_title(title)
+    inferred = (
+        {"series": "", "season": "", "episode": ""}
+        if download.get("metadata_manually_edited")
+        else parse_episode_title(title)
+    )
     series = download.get("series") or inferred["series"]
     season = download.get("season") or inferred["season"]
     episode = download.get("episode") or inferred["episode"]
@@ -939,7 +943,7 @@ def recover_interrupted_downloads():
         write_downloads(items)
 
 
-def list_media():
+def list_media(include_admin=False):
     media = []
     downloads = read_downloads()
     entries_by_filename = {}
@@ -951,7 +955,7 @@ def list_media():
                 item for item in downloads
                 if item.get("file") == path.name
             ]
-            entries_by_filename[path.name] = {
+            entry = {
                 "name": path.name,
                 **media_metadata(matching_items[0] if matching_items else {}, path.name),
                 "size": stat.st_size,
@@ -963,6 +967,10 @@ def list_media():
                 ),
                 "local_available": True,
             }
+            if include_admin:
+                entry["download_id"] = matching_items[0].get("id", "") if matching_items else ""
+                entry["status"] = matching_items[0].get("status", "") if matching_items else ""
+            entries_by_filename[path.name] = entry
 
     for item in downloads:
         filename = item.get("file")
@@ -978,7 +986,7 @@ def list_media():
             continue
         if not item.get("icloud_synced"):
             continue
-        entries_by_filename[filename] = {
+        entry = {
             "name": filename,
             **media_metadata(item, filename),
             "size": item.get("size") or 0,
@@ -992,6 +1000,10 @@ def list_media():
             "local_available": False,
             "local_removed_at": item.get("local_removed_at"),
         }
+        if include_admin:
+            entry["download_id"] = item.get("id", "")
+            entry["status"] = item.get("status", "")
+        entries_by_filename[filename] = entry
 
     media = list(entries_by_filename.values())
     return sorted(media, key=lambda item: item["updated_at"], reverse=True)
@@ -1144,13 +1156,142 @@ def api_status():
 @app.get("/api/admin/status")
 @admin_required
 def api_admin_status():
+    downloads = read_downloads()
+    active_statuses = {"queued", "downloading", "compressing", "uploading", "deleting"}
     return jsonify({
-        "downloads": read_downloads(),
+        "downloads": [
+            item for item in downloads
+            if item.get("status") in active_statuses
+        ],
+        "media": list_media(include_admin=True),
         "local_storage_used": local_media_size_bytes(),
         "local_storage_limit": MAX_LOCAL_STORAGE_BYTES,
         "icloud_configured": icloud_is_configured(),
         "icloud_auth_pending": PENDING_ICLOUD_AUTH is not None,
     })
+
+
+@app.patch("/api/media/<path:filename>/metadata")
+@admin_required
+def api_update_media_metadata(filename):
+    if (
+        not isinstance(filename, str)
+        or Path(filename).name != filename
+        or Path(filename).suffix.lower() not in VIDEO_EXTENSIONS
+    ):
+        return jsonify({"ok": False, "error": "Der Videopfad ist ungültig."}), 400
+
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict) or not payload:
+        return jsonify({"ok": False, "error": "Bitte Metadaten zum Speichern angeben."}), 400
+
+    field_limits = {
+        "title": 300,
+        "series": 200,
+        "season": 30,
+        "episode": 30,
+        "description": 4000,
+        "channel": 200,
+        "release_date": 40,
+        "thumbnail": 2000,
+    }
+    if any(field not in field_limits for field in payload):
+        return jsonify({"ok": False, "error": "Unbekanntes Metadatenfeld."}), 400
+
+    changes = {}
+    for field, value in payload.items():
+        if not isinstance(value, str):
+            return jsonify({"ok": False, "error": "Metadaten müssen Textwerte sein."}), 400
+        value = value.strip()
+        if len(value) > field_limits[field]:
+            return jsonify({"ok": False, "error": f"Das Feld „{field}“ ist zu lang."}), 400
+        changes[field] = value
+    if "title" in changes and not changes["title"]:
+        return jsonify({"ok": False, "error": "Der Titel darf nicht leer sein."}), 400
+    if changes.get("thumbnail") and not validate_video_url(changes["thumbnail"]):
+        return jsonify({"ok": False, "error": "Das Titelbild muss eine gültige HTTP- oder HTTPS-URL sein."}), 400
+
+    target_path = MEDIA_DIR / filename
+    if target_path.is_symlink():
+        return jsonify({"ok": False, "error": "Symbolische Videopfade dürfen nicht bearbeitet werden."}), 400
+    target = target_path.resolve()
+    if target.parent != MEDIA_DIR.resolve():
+        return jsonify({"ok": False, "error": "Der Videopfad liegt außerhalb des Medienspeichers."}), 400
+
+    with DOWNLOADS_LOCK:
+        downloads = read_downloads()
+        matching_items = [item for item in downloads if item.get("file") == filename]
+        if not matching_items:
+            if not target.is_file():
+                return jsonify({"ok": False, "error": "Das Video wurde nicht gefunden."}), 404
+            matching_items = [{
+                "id": uuid.uuid4().hex,
+                "file": filename,
+                "title": target.stem,
+                "status": "done",
+                "icloud_synced": False,
+                "created_at": now(),
+            }]
+            downloads.insert(0, matching_items[0])
+        if any(
+            item.get("status") in {"queued", "downloading", "compressing", "uploading", "deleting"}
+            for item in matching_items
+        ):
+            return jsonify({"ok": False, "error": "Das Video wird gerade verarbeitet und kann nicht bearbeitet werden."}), 409
+        updated_at = now()
+        for item in matching_items:
+            item.update(changes)
+            item["metadata_manually_edited"] = True
+            item["updated_at"] = updated_at
+        write_downloads(downloads)
+
+    updated_media = next(
+        (item for item in list_media(include_admin=True) if item["name"] == filename),
+        None,
+    )
+    return jsonify({"ok": True, "media": updated_media})
+
+
+@app.delete("/api/media/<path:filename>")
+@admin_required
+def api_delete_media(filename):
+    if (
+        not isinstance(filename, str)
+        or Path(filename).name != filename
+        or Path(filename).suffix.lower() not in VIDEO_EXTENSIONS
+    ):
+        return jsonify({"ok": False, "error": "Der Videopfad ist ungültig."}), 400
+
+    with DOWNLOADS_LOCK:
+        items = read_downloads()
+        matching_items = [item for item in items if item.get("file") == filename]
+        if not matching_items:
+            target_path = MEDIA_DIR / filename
+            if target_path.is_symlink():
+                return jsonify({"ok": False, "error": "Symbolische Videopfade dürfen nicht gelöscht werden."}), 400
+            target = target_path.resolve()
+            if target.parent != MEDIA_DIR.resolve() or not target.is_file():
+                return jsonify({"ok": False, "error": "Das Video wurde nicht gefunden."}), 404
+            new_item = {
+                "id": uuid.uuid4().hex,
+                "file": filename,
+                "title": target.stem,
+                "status": "done",
+                "icloud_synced": False,
+                "created_at": now(),
+            }
+            items.insert(0, new_item)
+            write_downloads(items)
+            download_id = new_item["id"]
+        else:
+            download_id = next(
+                (item.get("id") for item in matching_items if item.get("id")),
+                None,
+            )
+
+    if not download_id:
+        return jsonify({"ok": False, "error": "Das Video kann nicht eindeutig zugeordnet werden."}), 409
+    return api_delete_download(download_id)
 
 
 @app.post("/api/download")

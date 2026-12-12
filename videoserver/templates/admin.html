@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#101827">
   <title>Admin · Video Server</title>
-  <link rel="stylesheet" href="{{ base_path }}/static/styles.css">
+  <link rel="stylesheet" href="{{ base_path }}/static/styles.css?v=0.2.14">
 </head>
 <body>
   <div class="app-shell">
@@ -13,7 +13,7 @@
       <div>
         <p class="eyebrow">Video Server</p>
         <h1>Administration</h1>
-        <p class="subtitle">Downloads und iCloud-Verbindung verwalten.</p>
+        <p class="subtitle">Mediathek, Downloads und iCloud an einem Ort verwalten.</p>
       </div>
       <nav class="nav-actions">
         <a class="nav-link" href="{{ base_path }}/">Zur Mediathek</a>
@@ -66,6 +66,23 @@
         </details>
       </section>
 
+      <section class="section media-manager-panel">
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">Mediathek</p>
+            <h2>Filme und Serien verwalten</h2>
+          </div>
+          <span id="admin-media-count" class="count"></span>
+        </div>
+        <p class="muted">Titel, Serienzuordnung und weitere Metadaten bearbeiten oder Videos samt iCloud-Kopie löschen.</p>
+        <label class="search-label" for="admin-media-search">Sammlung durchsuchen</label>
+        <input id="admin-media-search" class="media-search" type="search" placeholder="Titel, Serie oder Dateiname">
+        <p id="media-message" class="message" role="status" aria-live="polite"></p>
+        <div id="admin-media" class="admin-media-list">
+          <p class="muted">Mediathek wird geladen …</p>
+        </div>
+      </section>
+
       <section class="section">
         <div class="section-heading">
           <div>
@@ -80,6 +97,6 @@
       </section>
     </main>
   </div>
-  <script src="{{ base_path }}/static/admin.js" defer></script>
+  <script src="{{ base_path }}/static/admin.js?v=0.2.14" defer></script>
 </body>
 </html>

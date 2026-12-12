@@ -100,6 +100,11 @@ class VideoServerTests(unittest.TestCase):
         admin_status = self.client.get("/api/admin/status")
         download = self.client.post("/api/download", json={"url": "https://example.com/video"})
         delete = self.client.delete("/api/download/private")
+        metadata = self.client.patch(
+            "/api/media/private.mp4/metadata",
+            json={"title": "Private"},
+        )
+        media_delete = self.client.delete("/api/media/private.mp4")
 
         self.assertEqual(homepage.status_code, 200)
         self.assertIn(b"Deine Mediathek", homepage.data)
@@ -110,6 +115,8 @@ class VideoServerTests(unittest.TestCase):
         self.assertEqual(admin_status.status_code, 401)
         self.assertEqual(download.status_code, 401)
         self.assertEqual(delete.status_code, 401)
+        self.assertEqual(metadata.status_code, 401)
+        self.assertEqual(media_delete.status_code, 401)
 
     def test_admin_login_uses_addon_configuration(self):
         app.ADMIN_OPTIONS_FILE.write_text(
@@ -488,6 +495,89 @@ class VideoServerTests(unittest.TestCase):
         self.assertEqual(download_response.status_code, 200)
         self.assertIn("attachment", download_response.headers["Content-Disposition"])
         download_response.close()
+
+    def test_admin_status_returns_active_downloads_and_media_for_management(self):
+        video = self.media_directory / "clip.mp4"
+        video.write_bytes(b"mp4 content")
+        app.write_downloads([
+            {"id": "active", "file": "clip.mp4", "title": "Clip", "status": "uploading"},
+            {"id": "done", "file": "finished.mp4", "status": "done"},
+            {"id": "failed", "file": "failed.mp4", "status": "error"},
+        ])
+
+        response = self.client.get("/api/admin/status")
+        data = response.get_json()
+
+        self.assertEqual([item["id"] for item in data["downloads"]], ["active"])
+        self.assertEqual(data["media"][0]["name"], "clip.mp4")
+        self.assertEqual(data["media"][0]["download_id"], "active")
+        public_media = self.client.get("/api/status").get_json()["media"][0]
+        self.assertNotIn("download_id", public_media)
+
+    def test_admin_can_edit_media_metadata_and_clear_auto_detected_series(self):
+        video = self.media_directory / "Example S01E02.mp4"
+        video.write_bytes(b"mp4 content")
+        app.write_downloads([{
+            "id": "episode",
+            "file": video.name,
+            "title": "Example S01E02",
+            "status": "done",
+        }])
+
+        response = self.client.patch(
+            f"/api/media/{video.name}/metadata",
+            json={
+                "title": "A standalone film",
+                "series": "",
+                "season": "",
+                "episode": "",
+                "description": "Edited description",
+                "channel": "Studio",
+                "release_date": "2026",
+                "thumbnail": "",
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.get_json()["ok"])
+        self.assertEqual(response.get_json()["media"]["title"], "A standalone film")
+        public_media = self.client.get("/api/status").get_json()["media"][0]
+        self.assertEqual(public_media["series"], "")
+        self.assertEqual(public_media["description"], "Edited description")
+        self.assertTrue(app.read_downloads()[0]["metadata_manually_edited"])
+
+    def test_admin_can_delete_local_media_from_management_list(self):
+        video = self.media_directory / "untracked.mp4"
+        video.write_bytes(b"mp4 content")
+
+        response = self.client.delete(f"/api/media/{video.name}")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(video.exists())
+        self.assertEqual(app.read_downloads(), [])
+
+    def test_admin_can_delete_icloud_video_from_management_list(self):
+        video = self.media_directory / "cloud-clip.mp4"
+        video.write_bytes(b"mp4 content")
+        self.data_directory.joinpath("rclone.conf").write_text(
+            "[icloud]\ntype = iclouddrive\n",
+            encoding="utf-8",
+        )
+        app.write_downloads([{
+            "id": "cloud-clip",
+            "file": video.name,
+            "title": "Cloud Clip",
+            "status": "done",
+            "icloud_synced": True,
+        }])
+
+        with patch("app.subprocess.run", return_value=CompletedProcess([], 0, "", "")) as run:
+            response = self.client.delete(f"/api/media/{video.name}")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(video.exists())
+        self.assertEqual(run.call_args.args[0][1:3], ["deletefile", "icloud:Video Server/cloud-clip.mp4"])
+        self.assertEqual(app.read_downloads(), [])
 
     def test_video_play_updates_last_viewed_timestamp(self):
         video = self.media_directory / "clip.mp4"

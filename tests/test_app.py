@@ -109,6 +109,7 @@ class VideoServerTests(unittest.TestCase):
         self.assertEqual(homepage.status_code, 200)
         self.assertIn(b"Deine Mediathek", homepage.data)
         self.assertIn(b'id="media-home"', homepage.data)
+        self.assertIn(b'id="detail-page"', homepage.data)
         self.assertIn(b'Filme und Serien', homepage.data)
         self.assertNotIn(b"download-form", homepage.data)
         self.assertNotIn("downloads", public_status.get_json())

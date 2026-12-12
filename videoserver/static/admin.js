@@ -388,4 +388,4 @@ form.addEventListener('submit', async (event) => {
 });
 
 refresh();
-window.setInterval(refresh, 3000);
+window.setInterval(refresh, 10000);

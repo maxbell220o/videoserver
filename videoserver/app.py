@@ -642,15 +642,15 @@ def parse_episode_title(title):
 
 
 def media_metadata(download, filename):
-    title = download.get("title") or Path(filename).stem
+    title = str(download.get("title") or Path(filename).stem)[:300]
     inferred = (
         {"series": "", "season": "", "episode": ""}
         if download.get("metadata_manually_edited")
         else parse_episode_title(title)
     )
-    series = download.get("series") or inferred["series"]
-    season = download.get("season") or inferred["season"]
-    episode = download.get("episode") or inferred["episode"]
+    series = str(download.get("series") or inferred["series"])[:200]
+    season = str(download.get("season") or inferred["season"])[:30]
+    episode = str(download.get("episode") or inferred["episode"])[:30]
     if not series or not (season or episode):
         series = ""
         season = ""
@@ -660,10 +660,10 @@ def media_metadata(download, filename):
         "series": series,
         "season": season,
         "episode": episode,
-        "thumbnail": download.get("thumbnail") or "",
-        "description": download.get("description") or "",
-        "channel": download.get("channel") or "",
-        "release_date": download.get("release_date") or "",
+        "thumbnail": str(download.get("thumbnail") or "")[:2000],
+        "description": str(download.get("description") or "")[:4000],
+        "channel": str(download.get("channel") or "")[:200],
+        "release_date": str(download.get("release_date") or "")[:40],
     }
 
 
@@ -771,6 +771,8 @@ def download_video(download_id, url):
             )
             if metadata_marker:
                 value = line.split(f"{metadata_marker}=", 1)[1].strip()
+                if metadata_markers[metadata_marker] == "description":
+                    value = value[:4000]
                 metadata[metadata_markers[metadata_marker]] = (
                     "" if value.upper() in {"NA", "N/A", "NONE"} else value
                 )
@@ -943,18 +945,21 @@ def recover_interrupted_downloads():
         write_downloads(items)
 
 
-def list_media(include_admin=False):
+def list_media(include_admin=False, downloads=None):
     media = []
-    downloads = read_downloads()
+    if downloads is None:
+        downloads = read_downloads()
+    downloads_by_filename = {}
+    for item in downloads:
+        filename = item.get("file")
+        if isinstance(filename, str):
+            downloads_by_filename.setdefault(filename, []).append(item)
     entries_by_filename = {}
 
     for path in MEDIA_DIR.iterdir():
         if path.is_file() and path.suffix.lower() in VIDEO_EXTENSIONS:
             stat = path.stat()
-            matching_items = [
-                item for item in downloads
-                if item.get("file") == path.name
-            ]
+            matching_items = downloads_by_filename.get(path.name, [])
             entry = {
                 "name": path.name,
                 **media_metadata(matching_items[0] if matching_items else {}, path.name),
@@ -1163,7 +1168,7 @@ def api_admin_status():
             item for item in downloads
             if item.get("status") in active_statuses
         ],
-        "media": list_media(include_admin=True),
+        "media": list_media(include_admin=True, downloads=downloads),
         "local_storage_used": local_media_size_bytes(),
         "local_storage_limit": MAX_LOCAL_STORAGE_BYTES,
         "icloud_configured": icloud_is_configured(),

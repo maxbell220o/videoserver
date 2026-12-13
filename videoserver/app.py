@@ -655,6 +655,15 @@ def media_metadata(download, filename):
         series = ""
         season = ""
         episode = ""
+    age_rating = download.get("age_rating")
+    if age_rating in (None, ""):
+        age_rating = download.get("age_limit")
+    age_rating = str(age_rating if age_rating is not None else "").strip()
+    if age_rating:
+        if not age_rating.isdecimal() or int(age_rating) > 99:
+            age_rating = ""
+        else:
+            age_rating = str(int(age_rating))
     return {
         "title": title,
         "series": series,
@@ -664,6 +673,7 @@ def media_metadata(download, filename):
         "description": str(download.get("description") or "")[:4000],
         "channel": str(download.get("channel") or "")[:200],
         "release_date": str(download.get("release_date") or "")[:40],
+        "age_rating": age_rating,
     }
 
 
@@ -723,6 +733,7 @@ def download_video(download_id, url):
             "--print", "before_dl:VIDEOSERVER_THUMBNAIL=%(thumbnail)s",
             "--print", "before_dl:VIDEOSERVER_CHANNEL=%(channel)s",
             "--print", "before_dl:VIDEOSERVER_RELEASE_DATE=%(release_date)s",
+            "--print", "before_dl:VIDEOSERVER_AGE_LIMIT=%(age_limit)s",
             "--output", output_template,
             url,
         ]
@@ -746,6 +757,7 @@ def download_video(download_id, url):
             "thumbnail": "",
             "channel": "",
             "release_date": "",
+            "age_rating": "",
         }
         capacity_error = None
 
@@ -764,6 +776,7 @@ def download_video(download_id, url):
                 "VIDEOSERVER_THUMBNAIL": "thumbnail",
                 "VIDEOSERVER_CHANNEL": "channel",
                 "VIDEOSERVER_RELEASE_DATE": "release_date",
+                "VIDEOSERVER_AGE_LIMIT": "age_rating",
             }
             metadata_marker = next(
                 (marker for marker in metadata_markers if f"{marker}=" in line),
@@ -867,6 +880,7 @@ def download_video(download_id, url):
             "thumbnail": metadata["thumbnail"],
             "channel": metadata["channel"],
             "release_date": metadata["release_date"],
+            "age_rating": metadata["age_rating"],
             "file": target.name,
             "size": target.stat().st_size,
             "duration_seconds": round(actual_duration),
@@ -1198,6 +1212,7 @@ def api_update_media_metadata(filename):
         "description": 4000,
         "channel": 200,
         "release_date": 40,
+        "age_rating": 2,
         "thumbnail": 2000,
     }
     if any(field not in field_limits for field in payload):
@@ -1213,6 +1228,9 @@ def api_update_media_metadata(filename):
         changes[field] = value
     if "title" in changes and not changes["title"]:
         return jsonify({"ok": False, "error": "Der Titel darf nicht leer sein."}), 400
+    age_rating = changes.get("age_rating")
+    if age_rating and (not age_rating.isdecimal() or int(age_rating) > 99):
+        return jsonify({"ok": False, "error": "Das Mindestalter muss zwischen 0 und 99 liegen."}), 400
     if changes.get("thumbnail") and not validate_video_url(changes["thumbnail"]):
         return jsonify({"ok": False, "error": "Das Titelbild muss eine gültige HTTP- oder HTTPS-URL sein."}), 400
 

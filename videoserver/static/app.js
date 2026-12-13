@@ -87,6 +87,9 @@ function renderDetail(type, value) {
       makeElement('p', 'detail-meta', [
         item.release_date,
         item.channel ? `Quelle: ${item.channel}` : '',
+        item.age_rating === '0'
+          ? 'Ohne Altersbeschränkung'
+          : (item.age_rating ? `Ab ${item.age_rating} Jahren` : ''),
       ].filter(Boolean).join(' · ')),
     );
     const watchButton = makeElement('button', 'watch-button', '▶  Ansehen');
@@ -120,6 +123,15 @@ function renderDetail(type, value) {
       playbackStatus.textContent = 'Das Video konnte nicht geladen werden. Prüfe die iCloud-Verbindung oder den Speicherplatz.';
     });
     watchButton.addEventListener('click', () => {
+      const ageRating = Number(item.age_rating);
+      if (
+        item.age_rating
+        && Number.isFinite(ageRating)
+        && ageRating > 0
+        && !window.confirm(`Dieser Titel ist ab ${ageRating} Jahren freigegeben. Möchtest du trotzdem fortfahren?`)
+      ) {
+        return;
+      }
       playbackStatus.textContent = item.local_available
         ? 'Video wird geladen …'
         : 'Video wird aus iCloud auf den Pi zurückgeholt …';
@@ -219,8 +231,9 @@ function routeFromHash() {
   const match = window.location.hash.match(/^#(video|series)\/(.+)$/);
   if (!match) {
     detailPage.hidden = true;
-    mediaHome.hidden = Boolean(document.getElementById('media-search')?.value.trim()) || !currentItems.length;
-    mediaLibrary.hidden = false;
+    const hasSearch = Boolean(document.getElementById('media-search')?.value.trim());
+    mediaHome.hidden = hasSearch || !currentItems.length;
+    mediaLibrary.hidden = !hasSearch;
     renderedDetailSignature = '';
     return;
   }
@@ -326,6 +339,7 @@ function renderMedia(items) {
   }
   renderedMediaSignature = signature;
   renderMediaHome(items, query);
+  mediaLibrary.hidden = !query;
   document.getElementById('media-heading').textContent =
     query ? 'Suchergebnisse' : 'Filme und Serien';
   document.getElementById('media-count').textContent = visibleItems.length

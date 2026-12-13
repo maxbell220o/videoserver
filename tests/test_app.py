@@ -110,6 +110,7 @@ class VideoServerTests(unittest.TestCase):
         self.assertIn(b"Deine Mediathek", homepage.data)
         self.assertIn(b'id="media-home"', homepage.data)
         self.assertIn(b'id="detail-page"', homepage.data)
+        self.assertIn(b'id="media-library" class="section library-section" hidden', homepage.data)
         self.assertLess(
             homepage.data.index(b'id="media-search"'),
             homepage.data.index(b'id="media-home"'),
@@ -242,6 +243,7 @@ class VideoServerTests(unittest.TestCase):
                     "[download] VIDEOSERVER_SEASON=2\n",
                     "[download] VIDEOSERVER_EPISODE=4\n",
                     "[download] VIDEOSERVER_THUMBNAIL=https://example.com/poster.jpg\n",
+                    "[download] VIDEOSERVER_AGE_LIMIT=12\n",
                     "[download] VIDEOSERVER_PROGRESS=100.0%|100|100|100|20|0\n",
                 ])
 
@@ -283,6 +285,7 @@ class VideoServerTests(unittest.TestCase):
         self.assertEqual(saved["season"], "2")
         self.assertEqual(saved["episode"], "4")
         self.assertEqual(saved["thumbnail"], "https://example.com/poster.jpg")
+        self.assertEqual(saved["age_rating"], "12")
         upload.assert_called_once_with("test-download", video)
         compress.assert_called_once()
         self.assertTrue(video.is_file())
@@ -539,6 +542,7 @@ class VideoServerTests(unittest.TestCase):
                 "description": "Edited description",
                 "channel": "Studio",
                 "release_date": "2026",
+                "age_rating": "16",
                 "thumbnail": "",
             },
         )
@@ -549,7 +553,20 @@ class VideoServerTests(unittest.TestCase):
         public_media = self.client.get("/api/status").get_json()["media"][0]
         self.assertEqual(public_media["series"], "")
         self.assertEqual(public_media["description"], "Edited description")
+        self.assertEqual(public_media["age_rating"], "16")
         self.assertTrue(app.read_downloads()[0]["metadata_manually_edited"])
+
+        invalid_rating = self.client.patch(
+            f"/api/media/{video.name}/metadata",
+            json={"age_rating": "100"},
+        )
+        self.assertEqual(invalid_rating.status_code, 400)
+        no_age_limit = self.client.patch(
+            f"/api/media/{video.name}/metadata",
+            json={"age_rating": "0"},
+        )
+        self.assertEqual(no_age_limit.status_code, 200)
+        self.assertEqual(no_age_limit.get_json()["media"]["age_rating"], "0")
 
     def test_admin_can_delete_local_media_from_management_list(self):
         video = self.media_directory / "untracked.mp4"

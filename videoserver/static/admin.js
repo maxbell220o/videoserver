@@ -115,7 +115,7 @@ function renderMedia(items) {
     );
 
     const form = makeElement('form', 'metadata-form admin-metadata-form');
-    const addField = (labelText, name, value, multiline) => {
+    const addField = (labelText, name, value, multiline, inputType) => {
       const label = makeElement(
         'label',
         multiline ? 'metadata-field metadata-field-wide' : 'metadata-field',
@@ -124,6 +124,12 @@ function renderMedia(items) {
       const input = makeElement(multiline ? 'textarea' : 'input');
       input.name = name;
       input.value = value || '';
+      if (!multiline && inputType) input.type = inputType;
+      if (inputType === 'number') {
+        input.min = '0';
+        input.max = '99';
+        input.step = '1';
+      }
       if (multiline) input.rows = 3;
       label.append(input);
       form.append(label);
@@ -134,6 +140,7 @@ function renderMedia(items) {
     addField('Folge', 'episode', item.episode);
     addField('Kanal / Quelle', 'channel', item.channel);
     addField('Erscheinungsdatum', 'release_date', item.release_date);
+    addField('Mindestalter (0–99; leer = unbekannt)', 'age_rating', item.age_rating, false, 'number');
     addField('Titelbild-URL', 'thumbnail', item.thumbnail);
     addField('Beschreibung', 'description', item.description, true);
 

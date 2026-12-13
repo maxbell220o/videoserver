@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#101827">
   <title>Mediathek · Video Server</title>
-  <link rel="stylesheet" href="{{ base_path }}/static/styles.css?v=0.2.15">
+  <link rel="stylesheet" href="{{ base_path }}/static/styles.css?v=0.2.16">
 </head>
 <body>
   <div class="app-shell">
@@ -19,17 +19,19 @@
     </header>
 
     <main>
+      <section class="library-search" aria-label="Mediathek durchsuchen">
+        <label class="search-label" for="media-search">Filme und Serien durchsuchen</label>
+        <input id="media-search" class="media-search" type="search" placeholder="Titel, Serie oder Folge suchen">
+      </section>
       <section id="media-home" class="media-home" aria-label="Startseite"></section>
       <section id="media-library" class="section library-section">
         <div class="section-heading">
           <div>
             <p class="eyebrow">Deine Sammlung</p>
-            <h2>Filme und Serien</h2>
+            <h2 id="media-heading">Filme und Serien</h2>
           </div>
           <span id="media-count" class="count"></span>
         </div>
-        <label class="search-label" for="media-search">Mediathek durchsuchen</label>
-        <input id="media-search" class="media-search" type="search" placeholder="Titel oder Datei suchen">
         <p id="local-storage-status" class="muted" role="status">Lokaler Speicher wird geprüft …</p>
         <div id="media-list" class="media-list">
           <p class="muted">Mediathek wird geladen …</p>
@@ -42,6 +44,6 @@
     </main>
     <footer>Lokale Mediathek: <code>/media/mediaserver</code> · iCloud Drive: <code>Video Server</code></footer>
   </div>
-  <script src="{{ base_path }}/static/app.js?v=0.2.15" defer></script>
+  <script src="{{ base_path }}/static/app.js?v=0.2.16" defer></script>
 </body>
 </html>

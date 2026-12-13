@@ -91,9 +91,14 @@ function renderDetail(type, value) {
     );
     const watchButton = makeElement('button', 'watch-button', '▶  Ansehen');
     watchButton.type = 'button';
+    const downloadLink = makeElement('a', 'download-link detail-download-link', 'MP4 herunterladen');
+    downloadLink.href = `${apiUrl(`media/${encodeURIComponent(item.name)}`)}?download=1`;
+    downloadLink.download = item.name;
+    const detailActions = makeElement('div', 'detail-actions');
+    detailActions.append(watchButton, downloadLink);
     const playbackStatus = makeElement('p', 'playback-status', '');
     playbackStatus.setAttribute('role', 'status');
-    copy.append(watchButton, playbackStatus);
+    copy.append(detailActions, playbackStatus);
     hero.append(copy);
 
     const video = makeElement('video', 'detail-video');
@@ -321,6 +326,8 @@ function renderMedia(items) {
   }
   renderedMediaSignature = signature;
   renderMediaHome(items, query);
+  document.getElementById('media-heading').textContent =
+    query ? 'Suchergebnisse' : 'Filme und Serien';
   document.getElementById('media-count').textContent = visibleItems.length
     ? `${visibleItems.length} ${visibleItems.length === 1 ? 'Video' : 'Videos'}`
     : '';
@@ -454,6 +461,7 @@ window.addEventListener('hashchange', routeFromHash);
 refresh();
 window.setInterval(refresh, 15000);
 document.getElementById('media-search')?.addEventListener('input', () => {
+  if (window.location.hash) window.location.hash = '';
   if (currentItems.length) renderMedia(currentItems);
   else refresh();
 });
